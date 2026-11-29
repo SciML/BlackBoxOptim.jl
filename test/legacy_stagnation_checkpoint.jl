@@ -5,6 +5,8 @@ using Test
 # Run `write` with the base project, then `check` with the project under test.
 constant_score(x) = 3.0
 
+const PARAMETER_LAYOUTS = ("original", "merged", "merged defaults", "flattened")
+
 function checkpoint_controller()
     ctrl = bbsetup(constant_score; NumDimensions = 2, Method = :random_search, MaxSteps = 1, TraceMode = :silent)
     bboptimize(ctrl)
@@ -13,11 +15,13 @@ end
 
 function write_checkpoints(directory)
     mkpath(directory)
-    for layout in ("original", "merged", "flattened")
+    for layout in PARAMETER_LAYOUTS
         ctrl = checkpoint_controller()
         ctrl.parameters[:MaxSteps] = 10_050
         if layout == "merged"
             ctrl.parameters = merge(ctrl.parameters, Dict{Symbol, Any}(:TraceMode => :silent))
+        elseif layout == "merged defaults"
+            ctrl.parameters = merge(checkpoint_controller().parameters, ctrl.parameters)
         elseif layout == "flattened"
             ctrl.parameters = ParamsDictChain(flatten(ctrl.parameters))
         end
@@ -39,7 +43,7 @@ end
 
 function check_checkpoints(directory)
     @testset "Base checkpoints" begin
-        for layout in ("original", "merged", "flattened")
+        for layout in PARAMETER_LAYOUTS
             @testset "$layout parameters" begin
                 ctrl = deserialize(joinpath(directory, layout))
                 result = bboptimize(ctrl)

@@ -84,8 +84,8 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       of the best valid fitness for a top-list archive (disabled by default). Epsilon-box
       archives count candidate submissions without epsilon progress (default 10,000) and
       stop after the count exceeds the limit. Nonpositive values disable either check.
-      Older scalar parameters with a single unmarked value of 10,000 retain the historical
-      disabled behavior because that value may have come from the old default.
+      Older scalar parameters retain the historical disabled behavior when a value of
+      10,000 could have come from the inherited default.
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -121,15 +121,27 @@ function stagnation_limit(archive, params)
     default_limit = archive isa TopListArchive ? 0 : 10_000
     limit = get(params, :MaxStepsWithoutProgress, default_limit)
     if default_limit == 0 && limit === 10_000 && !get(params, :_ArchiveStagnationDefaults, false) &&
-            stagnation_limit_count(params) == 1
+            !has_legacy_stagnation_override(params)
         return default_limit
     end
     return limit
 end
 
-# A second occurrence means the winning value overrides the inherited legacy limit.
 stagnation_limit_count(params) = Int(haskey(params, :MaxStepsWithoutProgress))
 stagnation_limit_count(params::ParamsDictChain) = sum(stagnation_limit_count, params.dicts; init = 0)
+
+stagnation_limit_source(params) = params
+function stagnation_limit_source(params::ParamsDictChain)
+    return stagnation_limit_source(first(layer for layer in params.dicts if haskey(layer, :MaxStepsWithoutProgress)))
+end
+
+function has_legacy_stagnation_override(params)
+    stagnation_limit_count(params) > 1 || return false
+    source = stagnation_limit_source(params)
+    # A complete legacy parameter dictionary can itself contain the inherited default.
+    # This includes merges with two copies of the defaults.
+    return any(key !== :_ArchiveStagnationDefaults && !haskey(source, key) for key in keys(DefaultParameters))
+end
 
 # stepping optimizer has it's own evaluator, get a reference
 OptRunController(optimizer::SteppingOptimizer, problem::OptimizationProblem, params) =
