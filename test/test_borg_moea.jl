@@ -63,6 +63,50 @@ include("helper.jl")
             return ctrl, evaluation_restart_steps
         end
 
+        @testset "Interrupted cached initialization" begin
+            objective(x) = (x[1], x[2])
+            scheme = EpsBoxDominanceFitnessScheme{2}(0.1)
+            individuals = [0.25 0.75 0.0; 0.75 0.25 0.0]
+            cached = [convert(IndexedTupleFitness, objective(x), scheme) for x in eachcol(individuals)]
+            supplied = FitPopulation(individuals, nafitness(scheme), cached; ntransient = 1)
+            interrupt = true
+            function aggregator(fit)
+                if interrupt && fit == (0.75, 0.25)
+                    interrupt = false
+                    throw(InterruptException())
+                end
+                return sum(fit)
+            end
+            ctrl, _ = restart_test_setup(
+                0; Population = supplied, objective,
+                FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true, aggregator = aggregator)
+            )
+            archive = BlackBoxOptim.archive(ctrl.optimizer)
+            interrupted = bboptimize(ctrl)
+            @test BlackBoxOptim.isinterrupted(interrupted)
+            @test BlackBoxOptim.f_calls(interrupted) == 0
+            @test archive.num_candidates == 1
+            @test fitness.(pareto_frontier(interrupted)) == [(0.25, 0.75)]
+
+            resumed = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (0) reached"
+            @test BlackBoxOptim.f_calls(resumed) == 0
+            @test archive.num_candidates == 2
+            @test sort!(fitness.(pareto_frontier(resumed))) == [(0.25, 0.75), (0.75, 0.25)]
+        end
+
+        @testset "Mixed-cache epsilon-box tie" begin
+            objective(x) = (x[1], x[2])
+            scheme = EpsBoxDominanceFitnessScheme{2}(0.5)
+            individuals = [0.125 0.375 0.0; 0.375 0.125 0.0]
+            cached = [nafitness(scheme), convert(IndexedTupleFitness, (0.375, 0.125), scheme), nafitness(scheme)]
+            supplied = FitPopulation(individuals, nafitness(scheme), cached; ntransient = 1)
+            ctrl, _ = restart_test_setup(0; Population = supplied, objective, ϵ = 0.5)
+            res = bboptimize(ctrl)
+            @test fitness.(pareto_frontier(res)) == [(0.125, 0.375)]
+            @test BlackBoxOptim.f_calls(res) == 1
+        end
+
         @testset "Serial evaluator required" begin
             expected = ArgumentError("MaxRestarts requires serial evaluation (set NThreads=0 and leave Workers empty)")
             for cap in (0, 3), evaluator_options in ((; NThreads = 1), (; Workers = [1]))
@@ -185,6 +229,45 @@ include("helper.jl")
                     @test refill_calls == interrupt_at
                 end
             end
+        end
+
+        @testset "Interrupted expanding nonfinal refill" begin
+            ctrl = nothing
+            interrupt = true
+            function objective(x)
+                if ctrl !== nothing && interrupt && BlackBoxOptim.archive(ctrl.optimizer).n_restarts == 1
+                    interrupt = false
+                    throw(InterruptException())
+                end
+                return (x[1], -x[1])
+            end
+            initial_population = zeros(2, 11)
+            initial_population[1, 1:10] .= range(-0.9, 0.9; length = 10)
+            populations_by_step = Matrix{Float64}[]
+            ctrl, _ = restart_test_setup(
+                2; Population = initial_population, RestartCheckPeriod = 2, objective, ϵ = 0.01,
+                CallbackInterval = 0.0, CallbackFunction = run -> push!(
+                    populations_by_step, copy(BlackBoxOptim.persistent_individuals(run.optimizer.population))
+                )
+            )
+            alg = ctrl.optimizer
+            supplied = alg.population
+            interrupted = bboptimize(ctrl)
+            @test BlackBoxOptim.isinterrupted(interrupted)
+            @test BlackBoxOptim.archive(alg).n_restarts == 1
+            @test alg.n_restarts == 0
+            @test length(populations_by_step) == 1
+            @test BlackBoxOptim.persistent_individuals(supplied) == first(populations_by_step)
+
+            resumed = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (2) reached"
+            @test BlackBoxOptim.iterations(resumed) == 2
+            @test BlackBoxOptim.archive(alg).n_restarts == 2
+            @test alg.n_restarts == 1
+            @test alg.population === supplied
+            @test size.(populations_by_step, 2)[1:2] == [10, 10]
+            @test size(last(populations_by_step), 2) > 10
+            @test all(pop -> all(x -> -1.0 <= x <= 1.0, pop), populations_by_step)
         end
 
         @testset "Final restart and continuation" begin
