@@ -1,4 +1,5 @@
 include("helper.jl")
+using Serialization: deserialize, serialize
 
 @testset "MaxFuncEvals" begin
 
@@ -107,6 +108,57 @@ end
                 @test BlackBoxOptim.stop_reason(res) == "No progress for $limit iterations"
                 @test BlackBoxOptim.iterations(res) == limit + 1
             end
+        end
+    end
+
+    @testset "Public API reuses saved budgets" begin
+        saved = flatten(parameters(bboptimize(x -> 2.0; options..., MaxSteps = 1)))
+        delete!(saved, :_ArchiveStagnationDefaults)
+        saved[:MaxSteps] = 10_050
+        saved[:MaxStepsWithoutProgress] = 10_000
+
+        reused = bboptimize(improve_at_step(10_003), saved)
+        @test BlackBoxOptim.iterations(reused) == 10_051
+        @test best_fitness(reused) == 1.0
+
+        explicit = bboptimize(improve_at_step(10_003), saved; MaxStepsWithoutProgress = 10_000)
+        @test BlackBoxOptim.iterations(explicit) == 10_001
+        @test best_fitness(explicit) == 2.0
+
+        fresh = bboptimize(x -> 2.0, Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000); options..., MaxSteps = 10_050)
+        @test BlackBoxOptim.iterations(fresh) == 10_001
+    end
+
+    @testset "Improvement within a generating-set step" begin
+        calls = 0
+        score(x) = (calls += 1) == 15 ? 1.0 : NaN
+        # Two setup evaluations, then twelve directions per step. The archive
+        # fills with missing scores before the first direction of step two.
+        res = bboptimize(
+            score; NumDimensions = 6, Method = :generating_set_search,
+            MaxSteps = 10, MaxStepsWithoutProgress = 2, TraceMode = :silent
+        )
+        @test BlackBoxOptim.stop_reason(res) == "No progress for 2 iterations"
+        @test BlackBoxOptim.iterations(res) == 4
+        @test isnan(best_fitness(res))
+    end
+
+    @testset "Resume retains an unarchived incumbent" begin
+        calls = -1 # The first call validates the objective during bbsetup.
+        score(x) = (calls += 1) == 1 ? NaN : (calls == 2 ? 1.0 : 2.0)
+        ctrl = bbsetup(score; options..., ArchiveCapacity = 1, MaxSteps = 2, MaxStepsWithoutProgress = 2)
+        first_run = bboptimize(ctrl)
+        @test BlackBoxOptim.iterations(first_run) == 3
+        @test isnan(best_fitness(first_run))
+
+        checkpoint = IOBuffer()
+        serialize(checkpoint, ctrl)
+        restored = deserialize(seekstart(checkpoint))
+        for continued in (ctrl, restored)
+            res = bboptimize(continued; MaxSteps = 12)
+            @test BlackBoxOptim.stop_reason(res) == "No progress for 2 iterations"
+            @test BlackBoxOptim.iterations(res) == 2
+            @test isnan(best_fitness(res))
         end
     end
 end

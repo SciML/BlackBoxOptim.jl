@@ -84,8 +84,9 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       of the best valid fitness for a top-list archive (disabled by default). Epsilon-box
       archives count candidate submissions without epsilon progress (default 10,000) and
       stop after the count exceeds the limit. Nonpositive values disable either check.
-      Older scalar parameters retain the historical disabled behavior when a value of
-      10,000 could have come from the inherited default.
+      A value of 10,000 in a complete saved parameter dictionary without provenance is
+      treated as the old default and disables scalar stopping. To opt in at 10,000 when
+      reusing such a dictionary, pass `MaxStepsWithoutProgress = 10_000` as a keyword.
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -118,29 +119,23 @@ function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimi
 end
 
 function stagnation_limit(archive, params)
-    default_limit = archive isa TopListArchive ? 0 : 10_000
-    limit = get(params, :MaxStepsWithoutProgress, default_limit)
-    if default_limit == 0 && limit === 10_000 && !get(params, :_ArchiveStagnationDefaults, false) &&
-            !has_legacy_stagnation_override(params)
-        return default_limit
+    if archive isa TopListArchive
+        return legacy_stagnation_default(params) ? 0 : get(params, :MaxStepsWithoutProgress, 0)
     end
-    return limit
+    return get(params, :MaxStepsWithoutProgress, 10_000)
 end
-
-stagnation_limit_count(params) = Int(haskey(params, :MaxStepsWithoutProgress))
-stagnation_limit_count(params::ParamsDictChain) = sum(stagnation_limit_count, params.dicts; init = 0)
 
 stagnation_limit_source(params) = params
 function stagnation_limit_source(params::ParamsDictChain)
     return stagnation_limit_source(first(layer for layer in params.dicts if haskey(layer, :MaxStepsWithoutProgress)))
 end
 
-function has_legacy_stagnation_override(params)
-    stagnation_limit_count(params) > 1 || return false
+function legacy_stagnation_default(params)
+    get(params, :MaxStepsWithoutProgress, nothing) === 10_000 || return false
+    provenance = get(params, :_ArchiveStagnationDefaults, nothing)
+    provenance isa Bool && return !provenance
     source = stagnation_limit_source(params)
-    # A complete legacy parameter dictionary can itself contain the inherited default.
-    # This includes merges with two copies of the defaults.
-    return any(key !== :_ArchiveStagnationDefaults && !haskey(source, key) for key in keys(DefaultParameters))
+    return all(key === :_ArchiveStagnationDefaults || haskey(source, key) for key in keys(DefaultParameters))
 end
 
 # stepping optimizer has it's own evaluator, get a reference
@@ -314,48 +309,19 @@ function trace_progress(ctrl::OptRunController)
     return trace_state(stdout, ctrl.optimizer, ctrl.trace_mode)
 end
 
-improves_valid_fitness(score, incumbent, scheme) =
-    !isnafitness(score, scheme) && (isnafitness(incumbent, scheme) || is_better(score, incumbent, scheme))
-
-function best_valid_fitness(candidates, incumbent, scheme)
-    for candidate in candidates
-        score = fitness(candidate)
-        if improves_valid_fitness(score, incumbent, scheme)
-            incumbent = score
-        end
-    end
-    return incumbent
-end
-
-step!(ctrl::OptRunController{<:AskTellOptimizer}) = first(step!(ctrl, nothing))
-
-function step!(ctrl::OptRunController{<:AskTellOptimizer}, incumbent)
+function step!(ctrl::OptRunController{<:AskTellOptimizer})
     # The ask()/tell() interface is more general since you can mix and max
     # elements from several optimizers using it. However, in this top-level
     # execution function we do not make use of this flexibility...
     candidates = ask(ctrl.optimizer)
     rank_by_fitness!(ctrl.evaluator, candidates)
-    if incumbent !== nothing
-        incumbent = best_valid_fitness(candidates, incumbent, fitness_scheme(ctrl.evaluator.archive))
-    end
-    return tell!(ctrl.optimizer, candidates), incumbent
+    return tell!(ctrl.optimizer, candidates)
 end
 
 # step for SteppingOptimizers
 function step!(ctrl::OptRunController{<:SteppingOptimizer})
     step!(ctrl.optimizer)
     return 0
-end
-
-function step!(ctrl::OptRunController{<:SteppingOptimizer}, incumbent)
-    nstep_better = step!(ctrl)
-    archive = ctrl.evaluator.archive
-    scheme = fitness_scheme(archive)
-    incumbent = best_valid_fitness(archive.candidates, incumbent, scheme)
-    if ctrl.evaluator isa ProblemEvaluator && improves_valid_fitness(last_fitness(ctrl.evaluator), incumbent, scheme)
-        incumbent = last_fitness(ctrl.evaluator)
-    end
-    return nstep_better, incumbent
 end
 
 setup_optimizer!(ctrl::OptRunController{<:SteppingOptimizer}) =
@@ -376,24 +342,35 @@ function shutdown_optimizer!(ctrl::OptRunController{<:AskTellOptimizer})
     return shutdown!(ctrl)
 end
 
+function stagnation_tracker(ctrl::OptRunController, saved = nothing)
+    archive = ctrl.evaluator.archive
+    archive isa TopListArchive && ctrl.max_steps_without_progress > 0 || return nothing
+    missing_fitness = nafitness(fitness_scheme(archive))
+    best = saved isa Ref{typeof(missing_fitness)} ? saved : Ref(missing_fitness)
+    tracker = StagnationTracker(archive, best)
+    for entry in Iterators.flatten((archive.fitness_history, archive.candidates))
+        observe_fitness!(tracker, fitness(entry))
+    end
+    return tracker
+end
+
 """
     run!(ctrl::OptRunController)
 
 Run optimization until one of the stopping conditions are satisfied.
 """
-function run!(ctrl::OptRunController)
+function run!(ctrl::OptRunController, tracker = stagnation_tracker(ctrl))
+    tracker === nothing && return run_steps!(ctrl, nothing)
+    return task_local_storage(STAGNATION_TRACKER_KEY, tracker) do
+        run_steps!(ctrl, tracker)
+    end
+end
+
+function run_steps!(ctrl::OptRunController, tracker)
     trace(ctrl, "Starting optimization with optimizer $(name(ctrl.optimizer))\n")
     try
         setup_optimizer!(ctrl)
 
-        archive = ctrl.evaluator.archive
-        incumbent = if archive isa TopListArchive && ctrl.max_steps_without_progress > 0
-            scheme = fitness_scheme(archive)
-            previous_best = best_valid_fitness(archive.fitness_history, nafitness(scheme), scheme)
-            best_valid_fitness(archive.candidates, previous_best, scheme)
-        else
-            nothing
-        end
         num_steps_without_progress = 0
 
         ctrl.start_time = time()
@@ -405,16 +382,10 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
-            if incumbent === nothing
-                nstep_better = step!(ctrl)
-            else
-                nstep_better, current_best = step!(ctrl, incumbent)
-                if improves_valid_fitness(current_best, incumbent, fitness_scheme(archive))
-                    incumbent = current_best
-                    num_steps_without_progress = 0
-                else
-                    num_steps_without_progress += 1
-                end
+            previous_best = tracker === nothing ? nothing : tracker.best[]
+            nstep_better = step!(ctrl)
+            if tracker !== nothing
+                num_steps_without_progress = isequal(previous_best, tracker.best[]) ? num_steps_without_progress + 1 : 0
             end
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
@@ -590,7 +561,13 @@ function run!(oc::OptController)
     end
 
     try
-        run!(ctrl)
+        saved = numruns(oc) > 1 ? get(oc.parameters, :_StagnationIncumbent, nothing) : nothing
+        tracker = stagnation_tracker(ctrl, saved)
+        if tracker !== nothing && tracker.best !== saved
+            # Keep the observed score with the controller using its existing serialized layout.
+            oc.parameters = chain(oc.parameters, ParamsDict(:_StagnationIncumbent => tracker.best))
+        end
+        run!(ctrl, tracker)
         if ctrl.trace_mode != :silent
             show_report(ctrl)
         end

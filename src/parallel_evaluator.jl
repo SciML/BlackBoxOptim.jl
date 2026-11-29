@@ -164,6 +164,7 @@ function update_fitness!(
     )
     # FIXME use force
     reset!(e.eval_state, candidates)
+    tracker = active_stagnation_tracker(e.archive)
 
     # based on pmap() code
     @sync begin
@@ -176,6 +177,7 @@ function update_fitness!(
                         candi.fitness = archived_fitness(candi_fitness, e.archive)
                         e.last_fitness = candi_fitness
                         e.num_evals += 1
+                        observe_fitness!(tracker, candi.fitness)
                         add_candidate!(e.archive, candi.fitness, candi.params, e.num_evals)
                         (f !== nothing) && f(candi)
                     catch ex

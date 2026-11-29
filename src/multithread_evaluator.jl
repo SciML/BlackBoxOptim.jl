@@ -435,6 +435,7 @@ end
 # Constantly monitors job.results for the new candidates and adds them
 # to the fitnesses archive.
 function sync_update_fitness(f::Any, job::MTFitnessEvalJob, eval::MultithreadEvaluator)
+    tracker = active_stagnation_tracker(eval.archive)
     while !is_stopping(eval) && !isclaimed(job) # continue until all candidates processed
         #@debug "sync_update_fitness(): wait until new results: hasnext=$(has_next_candidate(job)), npending=$(job.npending[]), results=$(length(job.results))"
         i = 0
@@ -465,6 +466,7 @@ function sync_update_fitness(f::Any, job::MTFitnessEvalJob, eval::MultithreadEva
             unlock(eval.resources_lock)
             #@debug "sync_update_fitness(): adding $(length(results)) candidate(s) to archive"
             for candi in results
+                observe_fitness!(tracker, candi.fitness)
                 add_candidate!(eval.archive, candi.fitness, candi.params, candi.tag, eval.num_evals += 1)
                 f !== nothing && f(candi)
             end

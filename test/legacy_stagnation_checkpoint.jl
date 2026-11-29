@@ -15,6 +15,8 @@ end
 
 function write_checkpoints(directory)
     mkpath(directory)
+    result = bboptimize(checkpoint_controller(); MaxSteps = 10_050)
+    serialize(joinpath(directory, "saved-result-parameters"), flatten(parameters(result)))
     for layout in PARAMETER_LAYOUTS
         ctrl = checkpoint_controller()
         ctrl.parameters[:MaxSteps] = 10_050
@@ -43,6 +45,15 @@ end
 
 function check_checkpoints(directory)
     @testset "Base checkpoints" begin
+        @testset "Saved result parameters through the public API" begin
+            saved = deserialize(joinpath(directory, "saved-result-parameters"))
+            calls = 0
+            score(x) = (calls += 1) >= 10_004 ? 1.0 : 2.0
+            res = bboptimize(score, saved)
+            @test BlackBoxOptim.iterations(res) == 10_051
+            @test best_fitness(res) == 1.0
+        end
+
         for layout in PARAMETER_LAYOUTS
             @testset "$layout parameters" begin
                 ctrl = deserialize(joinpath(directory, layout))

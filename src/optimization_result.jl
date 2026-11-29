@@ -36,6 +36,10 @@ mutable struct OptimizationResults
 
     function OptimizationResults(ctrl, oc)
         params = oc.parameters
+        if haskey(params, :_StagnationIncumbent)
+            params = flatten(params)
+            delete!(params, :_StagnationIncumbent)
+        end
         if get(params, :MaxStepsWithoutProgress, nothing) !== ctrl.max_steps_without_progress
             params = chain(params, ParamsDict(:MaxStepsWithoutProgress => ctrl.max_steps_without_progress))
         end

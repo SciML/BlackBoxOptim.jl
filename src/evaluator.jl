@@ -4,6 +4,29 @@ The abstract base for types that manage the objective function evaluation.
 """
 abstract type Evaluator{P <: OptimizationProblem} end
 
+const STAGNATION_TRACKER_KEY = :BlackBoxOptimStagnationTracker
+
+struct StagnationTracker{A, R <: Ref}
+    archive::A
+    best::R
+end
+
+improves_valid_fitness(score, incumbent, scheme) =
+    !isnafitness(score, scheme) && (isnafitness(incumbent, scheme) || is_better(score, incumbent, scheme))
+
+active_stagnation_tracker(::Archive) = nothing
+@inline function active_stagnation_tracker(archive::TopListArchive)
+    tracker = get(task_local_storage(), STAGNATION_TRACKER_KEY, nothing)
+    return tracker isa StagnationTracker && tracker.archive === archive ? tracker : nothing
+end
+
+@inline function observe_fitness!(tracker, score)
+    if tracker !== nothing && improves_valid_fitness(score, tracker.best[], fitness_scheme(tracker.archive))
+        tracker.best[] = score
+    end
+    return nothing
+end
+
 fitness_scheme(e::Evaluator) = fitness_scheme(problem(e))
 fitness_type(e::Evaluator) = fitness_type(fitness_scheme(e))
 worst_fitness(e::Evaluator) = worst_fitness(fitness_scheme(e))
@@ -151,6 +174,7 @@ function fitness(params::Individual, e::ProblemEvaluator, tag::Int = 0)
     e.last_fitness = fit = fitness(params, e.problem)
     e.num_evals += 1
     fita = archived_fitness(fit, e.archive)
+    observe_fitness!(active_stagnation_tracker(e.archive), fita)
     candi = add_candidate!(e.archive, fita, params, tag, e.num_evals)
     return fita
 end

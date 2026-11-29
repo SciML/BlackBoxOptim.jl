@@ -118,7 +118,10 @@ call `bboptimize()` or `run!()`.
 See also `BlackBoxOptim.OptRunController` for a full list of supported parameters.
 """
 function bbsetup(functionOrProblem, parameters::Parameters = EMPTY_PARAMS; kwargs...)
-    parameters = chain(convert(ParamsDict, parameters), kwargs2dict(kwargs))
+    options = kwargs2dict(kwargs)
+    # Classify saved options before adding the current defaults or flattening their layers.
+    options[:_ArchiveStagnationDefaults] = haskey(options, :MaxStepsWithoutProgress) || !legacy_stagnation_default(parameters)
+    parameters = chain(convert(ParamsDict, parameters), options)
     user_explicit = Set{Symbol}(keys(flatten(parameters)))
     problem, params = setup_problem(functionOrProblem, chain(DefaultParameters, parameters))
     check_valid!(params; user_explicit)
