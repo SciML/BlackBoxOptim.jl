@@ -143,9 +143,9 @@ In addition to the `Method` parameter, there are many other parameters you can c
   The default `nothing` leaves restarts uncapped. Finite caps require serial evaluation. Use `NThreads=0` and leave `Workers` empty.
   Set the cap to `0` to return the initial population's ε-box frontier under the configured `ϵ`, reusing cached fitness values when available.
   A positive integer allows that many restarts, including evaluations used to refill the population on the final restart.
-  Borg then stops before the next recombination. If a refill is interrupted, calling `bboptimize(controller)` resumes it
-  as part of the same restart. Once the cap is reached and any pending refill finishes, subsequent calls return results
-  from the existing archive with zero additional steps or objective evaluations. Set the cap when creating the
+  Borg then stops before the next recombination. An interruption during a refill consumes that restart, and interrupted
+  refill evaluations are not resumed. Once the cap is reached, subsequent calls return results from the existing archive
+  with zero additional steps or objective evaluations. Set the cap when creating the
   controller with `bbsetup` or when calling `bboptimize` on a new problem.
 * `TraceMode`: How optimization progress should be displayed (`:silent`, `:compact`, `:verbose`). Defaults to `:compact` that outputs current number of fitness evaluations and best value each `TraceInterval` seconds.
 * `PopulationSize`: How large is the initial population for population-based optimizers? Defaults to `50`.

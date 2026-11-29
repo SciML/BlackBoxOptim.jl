@@ -101,6 +101,39 @@ include("helper.jl")
             end
         end
 
+        @testset "Interrupted zero-cap initialization" begin
+            calls = 0
+            ctrl = nothing
+            function objective(_)
+                if ctrl !== nothing
+                    calls += 1
+                    calls == 5 && throw(InterruptException())
+                end
+                return (0.0, 0.0)
+            end
+            ctrl, _ = restart_test_setup(0; objective, MaxStepsWithoutProgress = 9)
+            archive = BlackBoxOptim.archive(ctrl.optimizer)
+            interrupted = bboptimize(ctrl)
+            @test BlackBoxOptim.isinterrupted(interrupted)
+            @test BlackBoxOptim.f_calls(interrupted) == archive.num_candidates == 4
+
+            resumed = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (0) reached"
+            @test BlackBoxOptim.f_calls(resumed) == archive.num_candidates == 10
+        end
+
+        @testset "Positive cap with cached population" begin
+            scheme = EpsBoxDominanceFitnessScheme{2}(0.1)
+            cached = convert(IndexedTupleFitness, (0.0, 0.0), scheme)
+            population = FitPopulation(zeros(2, 11), nafitness(scheme), fill(cached, 11); ntransient = 1)
+            ctrl, evaluation_restart_steps = restart_test_setup(1; Population = population)
+            res = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (1) reached"
+            @test ctrl.optimizer.n_restarts == BlackBoxOptim.archive(ctrl.optimizer).n_restarts == 1
+            @test BlackBoxOptim.f_calls(res) == length(evaluation_restart_steps) == 9
+            @test best_fitness(res) == (0.0, 0.0)
+        end
+
         @testset "Cumulative restart cap and final refill" begin
             evaluations_by_step = Int[]
             ctrl, _ = restart_test_setup(
@@ -138,22 +171,28 @@ include("helper.jl")
                     alg = ctrl.optimizer
                     interrupted = bboptimize(ctrl)
                     @test BlackBoxOptim.isinterrupted(interrupted)
-                    @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 1
+                    @test BlackBoxOptim.archive(alg).n_restarts == 1
+                    @test alg.n_restarts == 0
                     @test refill_calls == interrupt_at
                     @test BlackBoxOptim.f_calls(interrupted) == 10 + interrupt_at - 1
 
                     resumed = bboptimize(ctrl)
                     @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (1) reached"
-                    @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 1
-                    @test alg.last_restart == alg.n_steps == BlackBoxOptim.iterations(resumed) == 1
-                    @test BlackBoxOptim.f_calls(resumed) == 19
-                    @test refill_calls == 10
+                    @test BlackBoxOptim.archive(alg).n_restarts == 1
+                    @test alg.n_restarts == alg.last_restart == BlackBoxOptim.iterations(resumed) == 0
+                    @test alg.n_steps == 1
+                    @test BlackBoxOptim.f_calls(resumed) == BlackBoxOptim.f_calls(interrupted)
+                    @test refill_calls == interrupt_at
                 end
             end
         end
 
         @testset "Final restart and continuation" begin
-            ctrl, evaluation_restart_steps = restart_test_setup(3)
+            evaluations_by_step = Int[]
+            ctrl, evaluation_restart_steps = restart_test_setup(
+                3; CallbackInterval = 0.0,
+                CallbackFunction = run -> push!(evaluations_by_step, BlackBoxOptim.num_func_evals(run))
+            )
             alg = ctrl.optimizer
             res = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (3) reached"
@@ -162,6 +201,8 @@ include("helper.jl")
             # Restarts occur on every step. Step three's refill must finish before its
             # completion can be visible to a subsequent objective call.
             @test count(>=(3), evaluation_restart_steps) == 0
+            @test length(evaluations_by_step) == 3
+            @test evaluations_by_step[3] - evaluations_by_step[2] == 9
             calls = length(evaluation_restart_steps)
 
             resumed = bboptimize(ctrl)

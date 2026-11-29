@@ -14,7 +14,6 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
     last_restart_check::Int
     last_restart::Int
     last_wrecombinate_update::Int
-    pending_refill::Union{Nothing, NamedTuple{(:last_nonmutant, :next_mutant), Tuple{Int, Int}}}
 
     τ::Float64        # tournament size, fraction of the population
     γ::Float64        # recommended population-to-archive ratio
@@ -63,7 +62,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
         return new{typeof(fit_scheme), typeof(evaluator), P, M, E}(
-            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0, nothing,
+            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0,
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
@@ -119,8 +118,9 @@ archive(alg::BorgMOEA) = alg.evaluator.archive
 
 set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
 
+# The archive counts a restart as soon as it begins.
 restart_limit_reached(alg::BorgMOEA) =
-    alg.max_restarts !== nothing && alg.n_restarts >= alg.max_restarts && alg.pending_refill === nothing
+    alg.max_restarts !== nothing && archive(alg).n_restarts >= alg.max_restarts
 
 function check_stop_condition(alg::BorgMOEA, ctrl)
     if alg.n_steps > 0 && restart_limit_reached(alg)
@@ -132,34 +132,32 @@ end
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)
     if alg.n_steps == 0
-        if alg.max_restarts === 0
-            archive_initial_population!(alg)
-            alg.n_steps += 1
-            return alg
+        # On continuation, the archive already contains the seeded and evaluated candidates.
+        if alg.max_restarts !== nothing && isempty(archive(alg))
+            archive_cached_population!(alg)
         end
         # make sure fitness is calculated for every population member when starting,
         # it guarantees that no Pareto set elements would be lost when continuing
         # optimization and using the previous pareto_frontier() as the starting population
         update_population_fitness!(alg)
+        if alg.max_restarts === 0
+            alg.n_steps += 1
+            return alg
+        end
     end
     restart_limit_reached(alg) && return alg
 
-    if alg.pending_refill !== nothing
-        finish_restart!(alg)
-        restart_limit_reached(alg) && return alg
-    else
-        alg.n_steps += 1
-        if alg.n_steps >= alg.last_restart_check + alg.restart_check_period
-            alg.last_restart_check = alg.n_steps
-            # check for restarting conditions
-            if (
-                    !isempty(archive(alg)) &&
-                        (abs(popsize(alg.population) - alg.γ * length(archive(alg))) >= alg.γ_δ * length(archive(alg)))
-                ) ||
-                    noprogress_streak(archive(alg), since_restart = true) >= alg.max_steps_without_ϵ_progress
-                restart!(alg)
-                restart_limit_reached(alg) && return alg
-            end
+    alg.n_steps += 1
+    if alg.n_steps >= alg.last_restart_check + alg.restart_check_period
+        alg.last_restart_check = alg.n_steps
+        # check for restarting conditions
+        if (
+                !isempty(archive(alg)) &&
+                    (abs(popsize(alg.population) - alg.γ * length(archive(alg))) >= alg.γ_δ * length(archive(alg)))
+            ) ||
+                noprogress_streak(archive(alg), since_restart = true) >= alg.max_steps_without_ϵ_progress
+            restart!(alg)
+            restart_limit_reached(alg) && return alg
         end
     end
     if alg.n_steps >= alg.last_wrecombinate_update + alg.wrecombinate_update_period
@@ -301,21 +299,22 @@ function trace_state(io::IO, alg::BorgMOEA, mode::Symbol)
     end
 end
 
-function archive_initial_population!(alg::BorgMOEA)
+function archive_cached_population!(alg::BorgMOEA)
     pop = alg.population
     evaluator = alg.evaluator
     a = archive(alg)
     objective_fitness_type = fitness_type(problem(evaluator))
-    for candidate in PopulationCandidatesIterator(pop, nothing)
-        if isnafitness(fitness(candidate), fitness_scheme(a))
-            update_fitness!(evaluator, candidate)
-            pop.fitness[candidate.index] = candidate.fitness
+    for ix in 1:popsize(pop)
+        cached_fitness = fitness(pop, ix)
+        if isnafitness(cached_fitness, fitness_scheme(a))
+            pop.fitness[ix] = pop.nafitness
         else
             # Reindex cached objective values using the current archive's fitness scheme.
-            objective_fitness = convert(objective_fitness_type, fitness(candidate))
-            add_candidate!(a, objective_fitness, candidate.params, candidate.tag, num_evals(evaluator))
+            objective_fitness = convert(objective_fitness_type, cached_fitness)
+            fit = archived_fitness(objective_fitness, a)
+            pop.fitness[ix] = fit
+            add_candidate!(a, fit, viewer(pop, ix), 0, num_evals(evaluator))
         end
-        release_candi(pop, candidate)
     end
     return nothing
 end
@@ -366,59 +365,47 @@ Iterates the mutants.
 struct BorgMutantsIterator{P <: PopulationWithFitness, A <: BorgMOEA} <: AbstractPopulationCandidatesIterator{P}
     alg::A
     last_nonmutant::Int
-    first_mutant::Int
 
-    BorgMutantsIterator(alg::A, last_nonmutant::Int, first_mutant::Int = last_nonmutant + 1) where {A <: BorgMOEA} =
-        new{typeof(alg.population), A}(alg, last_nonmutant, first_mutant)
+    BorgMutantsIterator(alg::A, last_nonmutant::Int) where {A <: BorgMOEA} =
+        new{typeof(alg.population), A}(alg, last_nonmutant)
 end
 
-Base.length(it::BorgMutantsIterator) = popsize(it.alg.population) - it.first_mutant + 1
+Base.length(it::BorgMutantsIterator) = popsize(it.alg.population) - it.last_nonmutant
 
-Base.iterate(it::BorgMutantsIterator, ix::Integer = it.first_mutant - 1) =
+Base.iterate(it::BorgMutantsIterator, ix::Integer = it.last_nonmutant) =
     ix < popsize(it.alg.population) ? (acquire_mutant(it.alg, ix + 1, it.last_nonmutant), ix + 1) : nothing
 
-function finish_restart!(alg::BorgMOEA)
-    (; last_nonmutant, next_mutant) = alg.pending_refill
-    update_fitness!(alg.evaluator, BorgMutantsIterator(alg, last_nonmutant, next_mutant)) do mutant
-        accept_candi!(alg.population, mutant)
-        if alg.evaluator isa ProblemEvaluator
-            # Serial evaluation fills slots in order. Keep the completed mutants on recovery.
-            alg.pending_refill = (; last_nonmutant, next_mutant = mutant.index + 1)
-        end
-    end
-    popsize_after_restart = popsize(alg.population)
-    alg.select.size = min(popsize_after_restart, max(3, ceil(Int, alg.τ * popsize_after_restart)))
-    alg.last_restart = alg.n_steps
-    alg.pending_refill = nothing
-    return alg
+populate_by_mutants(alg::BorgMOEA, last_nonmutant::Integer) =
+    update_fitness!(alg.evaluator, BorgMutantsIterator(alg, last_nonmutant)) do mutant
+    accept_candi!(alg.population, mutant)
 end
 
 """
 Restart Borg MOEA.
 
-Resize and refill the population from the archive.
+Resize and refills the population from the archive.
 """
 function restart!(alg::BorgMOEA)
-    # Publish the new population layout and restart counters together before evaluation.
-    Base.disable_sigint() do
-        narchived = length(archive(alg))
-        new_popsize = max(alg.min_popsize, ceil(Int, alg.γ * narchived))
-        # fill populations with the solutions from the archive
-        resize!(alg.population, new_popsize)
-        ndelegates = min(narchived, new_popsize)
-        # get the indexes of the frontier elements to put into the population
-        delegate_ixs = sort!(sample(1:narchived, ndelegates, replace = false))
-        delegate_pos = 1 # position of the current delegate index
-        for (candi_ix, candi) in enumerate(pareto_frontier(archive(alg)))
-            delegate_pos > length(delegate_ixs) && break
-            @inbounds if delegate_ixs[delegate_pos] == candi_ix
-                alg.population[delegate_pos] = candi
-                delegate_pos += 1 # move to the next delegate
-            end
+    notify!(archive(alg), :restart)
+    narchived = length(archive(alg))
+    new_popsize = max(alg.min_popsize, ceil(Int, alg.γ * narchived))
+    # fill populations with the solutions from the archive
+    resize!(alg.population, new_popsize)
+    ndelegates = min(narchived, new_popsize)
+    # get the indexes of the frontier elements to put into the population
+    delegate_ixs = sort!(sample(1:narchived, ndelegates, replace = false))
+    delegate_pos = 1 # position of the current delegate index
+    for (candi_ix, candi) in enumerate(pareto_frontier(archive(alg)))
+        delegate_pos > length(delegate_ixs) && break
+        @inbounds if delegate_ixs[delegate_pos] == candi_ix
+            alg.population[delegate_pos] = candi
+            delegate_pos += 1 # move to the next delegate
         end
-        notify!(archive(alg), :restart)
-        alg.n_restarts += 1
-        alg.pending_refill = (; last_nonmutant = ndelegates, next_mutant = ndelegates + 1)
     end
-    return finish_restart!(alg)
+    # inject mutated archive members
+    populate_by_mutants(alg, ndelegates)
+    alg.select.size = min(new_popsize, max(3, ceil(Int, alg.τ * new_popsize)))
+    alg.last_restart = alg.n_steps
+    alg.n_restarts += 1
+    return alg
 end
