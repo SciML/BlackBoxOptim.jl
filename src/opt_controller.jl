@@ -84,6 +84,8 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       of the best valid fitness for a top-list archive (disabled by default). Epsilon-box
       archives count candidate submissions without epsilon progress (default 10,000) and
       stop after the count exceeds the limit. Nonpositive values disable either check.
+      Reusing result parameters applies the destination archive's default when the limit
+      was omitted. An explicit limit carries over to the new run.
       A value of 10,000 in a complete saved parameter dictionary without provenance is
       treated as the old default and disables scalar stopping. To opt in at 10,000 when
       reusing such a dictionary, pass `MaxStepsWithoutProgress = 10_000` as a keyword.
@@ -119,10 +121,17 @@ function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimi
 end
 
 function stagnation_limit(archive, params)
-    if archive isa TopListArchive
-        return legacy_stagnation_default(params) ? 0 : get(params, :MaxStepsWithoutProgress, 0)
-    end
-    return get(params, :MaxStepsWithoutProgress, 10_000)
+    return something(supplied_stagnation_limit(params), archive isa TopListArchive ? 0 : 10_000)
+end
+
+function supplied_stagnation_limit(params)
+    limit = get(params, :MaxStepsWithoutProgress, nothing)
+    isnothing(limit) && return nothing
+    # Only the layer recording the effective default marks it as inherited.
+    # A higher-priority option can explicitly supply even the same number.
+    recorded_default = get(stagnation_limit_source(params), :_ArchiveStagnationDefaults, nothing)
+    recorded_default isa Int && recorded_default === limit && return nothing
+    return legacy_stagnation_default(params) ? nothing : limit
 end
 
 stagnation_limit_source(params) = params
@@ -133,7 +142,7 @@ end
 function legacy_stagnation_default(params)
     get(params, :MaxStepsWithoutProgress, nothing) === 10_000 || return false
     provenance = get(params, :_ArchiveStagnationDefaults, nothing)
-    provenance isa Bool && return !provenance
+    provenance !== nothing && return provenance === false
     source = stagnation_limit_source(params)
     return all(key === :_ArchiveStagnationDefaults || haskey(source, key) for key in keys(DefaultParameters))
 end
@@ -361,8 +370,13 @@ Run optimization until one of the stopping conditions are satisfied.
 """
 function run!(ctrl::OptRunController, tracker = stagnation_tracker(ctrl))
     tracker === nothing && return run_steps!(ctrl, nothing)
-    return task_local_storage(STAGNATION_TRACKER_KEY, tracker) do
-        run_steps!(ctrl, tracker)
+    Threads.atomic_add!(ACTIVE_STAGNATION_TRACKERS, 1)
+    try
+        return task_local_storage(STAGNATION_TRACKER_KEY, tracker) do
+            run_steps!(ctrl, tracker)
+        end
+    finally
+        Threads.atomic_sub!(ACTIVE_STAGNATION_TRACKERS, 1)
     end
 end
 

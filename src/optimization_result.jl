@@ -40,8 +40,13 @@ mutable struct OptimizationResults
             params = flatten(params)
             delete!(params, :_StagnationIncumbent)
         end
-        if get(params, :MaxStepsWithoutProgress, nothing) !== ctrl.max_steps_without_progress
-            params = chain(params, ParamsDict(:MaxStepsWithoutProgress => ctrl.max_steps_without_progress))
+        supplied = supplied_stagnation_limit(params)
+        if supplied !== ctrl.max_steps_without_progress
+            budget = ParamsDict(:MaxStepsWithoutProgress => ctrl.max_steps_without_progress)
+            if isnothing(supplied)
+                budget[:_ArchiveStagnationDefaults] = ctrl.max_steps_without_progress
+            end
+            params = chain(params, budget)
         end
         return new(
             string(oc.parameters[:Method]),

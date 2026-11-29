@@ -5,6 +5,8 @@ The abstract base for types that manage the objective function evaluation.
 abstract type Evaluator{P <: OptimizationProblem} end
 
 const STAGNATION_TRACKER_KEY = :BlackBoxOptimStagnationTracker
+# Skip task-local storage entirely while all runs use the default scalar budget.
+const ACTIVE_STAGNATION_TRACKERS = Threads.Atomic{Int}(0)
 
 struct StagnationTracker{A, R <: Ref}
     archive::A
@@ -16,6 +18,7 @@ improves_valid_fitness(score, incumbent, scheme) =
 
 active_stagnation_tracker(::Archive) = nothing
 @inline function active_stagnation_tracker(archive::TopListArchive)
+    iszero(ACTIVE_STAGNATION_TRACKERS[]) && return nothing
     tracker = get(task_local_storage(), STAGNATION_TRACKER_KEY, nothing)
     return tracker isa StagnationTracker && tracker.archive === archive ? tracker : nothing
 end

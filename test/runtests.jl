@@ -50,6 +50,7 @@ function core_body()
 
     @safetestset "Set candidate" include("test_set_candidate.jl")
     @safetestset "Max func evals" include("test_max_func_evals.jl")
+    @safetestset "Legacy checkpoints" include("test_legacy_stagnation_checkpoint.jl")
 
     @safetestset "Problem" include("problems/test_problem.jl")
     @safetestset "Single objective problems" include("problems/test_single_objective.jl")

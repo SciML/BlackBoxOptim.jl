@@ -1,4 +1,5 @@
 include("helper.jl")
+using Distributed: RemoteChannel, workers
 using Serialization: deserialize, serialize
 
 @testset "MaxFuncEvals" begin
@@ -127,6 +128,56 @@ end
 
         fresh = bboptimize(x -> 2.0, Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000); options..., MaxSteps = 10_050)
         @test BlackBoxOptim.iterations(fresh) == 10_001
+    end
+
+    @testset "Reusing result parameters across archives" begin
+        epsilon = (; Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true))
+        scalar = (; Method = :random_search, FitnessScheme = MinimizingFitnessScheme)
+        pair_score(x) = (2.0, 2.0)
+        initial = bboptimize(pair_score; epsilon..., NumDimensions = 2, MaxSteps = 1, TraceMode = :silent)
+
+        single = bboptimize(improve_at_step(10_003), flatten(parameters(initial)); scalar..., MaxSteps = 10_050)
+        @test best_fitness(single) == 1.0
+        @test BlackBoxOptim.iterations(single) == 10_051
+        @test parameters(single)[:MaxStepsWithoutProgress] == 0
+
+        # Start from independent scalar parameters so both switch directions are tested.
+        flat = bboptimize(x -> 2.0; options..., MaxSteps = 1)
+        multi = bboptimize(pair_score, parameters(flat); epsilon..., MaxSteps = 10_050)
+        @test BlackBoxOptim.stop_reason(multi) == "No epsilon-progress for more than 10000 iterations"
+        @test parameters(multi)[:MaxStepsWithoutProgress] == 10_000
+
+        explicit = bboptimize(
+            pair_score; epsilon..., NumDimensions = 2, MaxSteps = 1,
+            TraceMode = :silent, MaxStepsWithoutProgress = 10_000
+        )
+        limited = bboptimize(improve_at_step(10_003), flatten(parameters(explicit)); scalar..., MaxSteps = 10_050)
+        @test BlackBoxOptim.stop_reason(limited) == "No progress for 10000 iterations"
+        @test BlackBoxOptim.iterations(limited) == 10_001
+        @test best_fitness(limited) == 2.0
+
+        # A separate options layer explicitly supplies the same number as the saved default.
+        overridden = chain(parameters(initial), Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000))
+        limited_again = bboptimize(improve_at_step(10_003), overridden; scalar..., MaxSteps = 10_050)
+        @test BlackBoxOptim.iterations(limited_again) == 10_001
+    end
+
+    @testset "Worker observes improvement inside a population" begin
+        # One setup evaluation, then four candidates per step. Only candidate
+        # two improves on step four. Later generations tie the new best.
+        scores = RemoteChannel(() -> Channel{Float64}(64))
+        for call in 1:64
+            put!(scores, call == 15 || call >= 18 ? 1.0 : 2.0)
+        end
+        close(scores)
+        result = bboptimize(
+            take! ∘ Returns(scores); Method = :dxnes, lambda = 4,
+            Workers = [first(workers())], NumDimensions = 2, TraceMode = :silent,
+            MaxSteps = 10, MaxStepsWithoutProgress = 3
+        )
+        @test BlackBoxOptim.stop_reason(result) == "No progress for 3 iterations"
+        @test BlackBoxOptim.iterations(result) == 7
+        @test best_fitness(result) == 1.0
     end
 
     @testset "Improvement within a generating-set step" begin
