@@ -45,17 +45,17 @@ include("helper.jl")
     end
 
     @testset "MaxRestarts option" begin
-        function restart_test_setup(max_restarts; kwargs...)
+        function restart_test_setup(max_restarts; objective = _ -> (0.0, 0.0), kwargs...)
             evaluation_restarts = Int[]
             ctrl = nothing
-            function objective(_)
+            function tracked_objective(x)
                 if ctrl !== nothing
                     push!(evaluation_restarts, ctrl.optimizer.n_restarts)
                 end
-                return (0.0, 0.0)
+                return objective(x)
             end
             ctrl = bbsetup(
-                objective; Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
+                tracked_objective; Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
                 SearchRange = (-1.0, 1.0), NumDimensions = 2, PopulationSize = 10,
                 RestartCheckPeriod = 1, MaxStepsWithoutEpsProgress = 0,
                 MaxRestarts = max_restarts, MaxSteps = 10, TraceMode = :silent, kwargs...
@@ -63,15 +63,29 @@ include("helper.jl")
             return ctrl, evaluation_restarts
         end
 
+        @testset "Serial evaluator required" begin
+            expected = ArgumentError("MaxRestarts requires serial evaluation (set NThreads=0 and leave Workers empty)")
+            for cap in (0, 3), evaluator_options in ((; NThreads = 1), (; Workers = [1]))
+                @test_throws expected bboptimize(first(restart_test_setup(cap; evaluator_options...)))
+            end
+        end
+
         @testset "Zero restarts" begin
-            ctrl, evaluation_restarts = restart_test_setup(0)
+            initial_population = fill(0.875, 2, 11)
+            initial_population[:, 2] = [-0.5, 0.75]
+            initial_population[:, 3] = [0.75, -0.5]
+            initial_population[:, end] .= 0.0 # Reserved transient candidate.
+            ctrl, evaluation_restarts = restart_test_setup(
+                0; Population = initial_population, objective = x -> (x[1]^2, x[2]^2)
+            )
             alg = ctrl.optimizer
             res = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (0) reached"
             @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 0
             @test BlackBoxOptim.iterations(res) == 1
             @test BlackBoxOptim.f_calls(res) == length(evaluation_restarts) == 10
-            @test !isempty(pareto_frontier(res))
+            frontier = sort!([(Tuple(params(point)), fitness(point)) for point in pareto_frontier(res)])
+            @test frontier == [((-0.5, 0.75), (0.25, 0.5625)), ((0.75, -0.5), (0.5625, 0.25))]
         end
 
         @testset "Final restart and continuation" begin

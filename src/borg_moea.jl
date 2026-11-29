@@ -55,6 +55,9 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         if max_restarts !== nothing && !(max_restarts isa Integer && 0 <= max_restarts <= typemax(Int))
             throw(ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as Int"))
         end
+        if max_restarts !== nothing && (get(params, :NThreads, 0) > 0 || !isempty(get(params, :Workers, ())))
+            throw(ArgumentError("MaxRestarts requires serial evaluation (set NThreads=0 and leave Workers empty)"))
+        end
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
@@ -148,10 +151,6 @@ function step!(alg::BorgMOEA)
                     (abs(popsize(alg.population) - alg.γ * length(archive(alg))) >= alg.γ_δ * length(archive(alg)))
             ) ||
                 noprogress_streak(archive(alg), since_restart = true) >= alg.max_steps_without_ϵ_progress
-            if alg.max_restarts === alg.n_restarts + 1
-                # Finish any outstanding recombination evaluations before the final restart.
-                prepare_recombination(alg)
-            end
             restart!(alg)
             restart_limit_reached(alg) && return alg
         end
