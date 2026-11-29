@@ -14,8 +14,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
     last_restart_check::Int
     last_restart::Int
     last_wrecombinate_update::Int
-    next_initial_candidate::Int
-    pending_initial_fitness::C # raw evaluations awaiting aggregation, keyed by population slot
+    initial_fitness::C # candidate and reusable fitness for each slot during capped initialization
 
     τ::Float64        # tournament size, fraction of the population
     γ::Float64        # recommended population-to-archive ratio
@@ -63,9 +62,13 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
-        pending = isnothing(max_restarts) ? nothing : Dict{Int, Tuple{Individual, fitness_type(problem)}}()
-        return new{typeof(fit_scheme), typeof(evaluator), P, M, E, typeof(pending)}(
-            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0, 1, pending,
+        initial_fitness = if max_restarts !== nothing
+            stored = fitness_type(pop)
+            reusable = Union{fitness_type(problem), fitness_type(archive)}
+            Dict{Int, @NamedTuple{candidate::Individual, population_fitness::stored, value::reusable}}()
+        end
+        return new{typeof(fit_scheme), typeof(evaluator), P, M, E, typeof(initial_fitness)}(
+            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0, initial_fitness,
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
@@ -120,15 +123,10 @@ end
 archive(alg::BorgMOEA) = alg.evaluator.archive
 
 function set_candidate!(o::BorgMOEA, x0)
-    if o.max_restarts !== nothing && o.n_steps == 0 && (o.next_initial_candidate > 1 || !isempty(o.pending_initial_fitness))
-        # The starting point can replace a candidate already recorded during initialization.
-        a = archive(o)
-        fresh_archive = EpsBoxArchive(fitness_scheme(a); max_size = capacity(a))
+    if o.max_restarts !== nothing && o.n_steps == 0 && !isempty(o.initial_fitness)
         return Base.disable_sigint() do
             ix = replace_random_candidate!(o.population, x0)
-            delete!(o.pending_initial_fitness, ix)
-            o.evaluator.archive = fresh_archive
-            o.next_initial_candidate = 1
+            delete!(o.initial_fitness, ix)
             return x0
         end
     end
@@ -148,20 +146,18 @@ end
 
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)
-    if alg.n_steps == 0
-        if alg.max_restarts === nothing
+    if alg.n_steps == 0 && alg.max_restarts !== nothing
+        initialize_capped_population!(alg)
+        alg.n_steps += 1
+        empty!(alg.initial_fitness)
+        alg.max_restarts === 0 && return alg
+    else
+        if alg.n_steps == 0
             update_population_fitness!(alg)
-        else
-            initialize_capped_population!(alg)
-            if alg.max_restarts === 0
-                alg.n_steps += 1
-                return alg
-            end
         end
+        restart_limit_reached(alg) && return alg
+        alg.n_steps += 1
     end
-    restart_limit_reached(alg) && return alg
-
-    alg.n_steps += 1
     if alg.n_steps >= alg.last_restart_check + alg.restart_check_period
         alg.last_restart_check = alg.n_steps
         # check for restarting conditions
@@ -318,30 +314,41 @@ function initialize_capped_population!(alg::BorgMOEA)
     evaluator = alg.evaluator
     a = archive(alg)
     p = problem(evaluator)
-    pending = alg.pending_initial_fitness
-    for ix in alg.next_initial_candidate:popsize(pop)
-        candidate = pop[ix]
-        cached_fitness = fitness(pop, ix)
-        objective_fitness = if isnafitness(cached_fitness, fitness_scheme(a))
-            if !haskey(pending, ix) || !isequal(first(pending[ix]), candidate)
-                raw = fitness(candidate, p)
-                Base.disable_sigint() do
-                    pending[ix] = (candidate, raw)
-                    evaluator.last_fitness = raw
-                    evaluator.num_evals += 1
-                end
-            end
-            last(pending[ix])
-        else
-            convert(fitness_type(p), cached_fitness)
+    cache = alg.initial_fitness
+    if a.num_candidates > 0
+        # The caller may have edited any slot since the previous initialization attempt.
+        a = evaluator.archive = EpsBoxArchive(fitness_scheme(a); max_size = capacity(a))
+    end
+
+    # Associate supplied fitness with its coordinates before any objective or aggregator can interrupt.
+    for ix in persistent_range(pop)
+        population_fitness = fitness(pop, ix)
+        entry = get(cache, ix, nothing)
+        if !isnafitness(population_fitness, fitness_scheme(a)) &&
+                (isnothing(entry) || !isequal(entry.population_fitness, population_fitness))
+            value = convert(fitness_type(p), population_fitness)
+            cache[ix] = (; candidate = pop[ix], population_fitness, value)
         end
-        fit = archived_fitness(objective_fitness, a)
-        # Objective and aggregator calls remain interruptible. Publish the insertion and cursor together.
+    end
+
+    for ix in persistent_range(pop)
+        candidate = pop[ix]
+        population_fitness = fitness(pop, ix)
+        entry = get(cache, ix, nothing)
+        if isnothing(entry) || !isequal(entry.candidate, candidate) || !isequal(entry.population_fitness, population_fitness)
+            value = fitness(candidate, p)
+            entry = (; candidate, population_fitness, value)
+            Base.disable_sigint() do
+                cache[ix] = entry
+                evaluator.last_fitness = value
+                evaluator.num_evals += 1
+            end
+        end
+        fit = archived_fitness(entry.value, a)
         Base.disable_sigint() do
             add_candidate!(a, fit, candidate, 0, num_evals(evaluator))
             pop.fitness[ix] = fit
-            delete!(pending, ix)
-            alg.next_initial_candidate = ix + 1
+            cache[ix] = (; candidate, population_fitness = fitness(pop, ix), value = fit)
         end
     end
     return nothing

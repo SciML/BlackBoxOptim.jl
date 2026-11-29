@@ -92,13 +92,21 @@ using Random
             resumed = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (0) reached"
             @test BlackBoxOptim.f_calls(resumed) == 0
-            @test archive.num_candidates == 2
+            @test BlackBoxOptim.archive(ctrl.optimizer).num_candidates == 2
             @test sort!(fitness.(pareto_frontier(resumed))) == [(0.25, 0.75), (0.75, 0.25)]
         end
 
+        # The replacement must land in an already seeded slot.
+        replacement_seed = 1234
+        Random.seed!(replacement_seed)
+        replaced_slot = rand(1:10)
+        while replaced_slot == 10
+            replacement_seed += 1
+            Random.seed!(replacement_seed)
+            replaced_slot = rand(1:10)
+        end
+
         @testset "Interrupted aggregation of an initial evaluation" begin
-            Random.seed!(1234)
-            replaced_slot = rand(copy(Random.default_rng()), 1:10)
             x0 = [-1.0, -1.0]
             function replace_pending!(ctrl)
                 ctrl.optimizer.population[replaced_slot] = x0
@@ -138,7 +146,7 @@ using Random
                     @test BlackBoxOptim.isinterrupted(interrupted)
                     @test BlackBoxOptim.f_calls(interrupted) == length(calls) == pending_slot
 
-                    Random.seed!(1234)
+                    Random.seed!(replacement_seed)
                     resumed = resume(ctrl)
                     @test BlackBoxOptim.f_calls(resumed) == length(calls) == expected_calls
                     @test pending_calls == 1
@@ -169,8 +177,6 @@ using Random
         end
 
         @testset "Starting point after interrupted initialization" begin
-            Random.seed!(1234)
-            replaced_slot = rand(copy(Random.default_rng()), 1:10)
             @test replaced_slot < 10
             individuals = fill(0.5, 2, 11)
             individuals[:, replaced_slot] .= -1.0
@@ -189,7 +195,7 @@ using Random
             @test BlackBoxOptim.f_calls(interrupted) == 9
             @test best_fitness(interrupted) == (-1.0, -1.0)
 
-            Random.seed!(1234)
+            Random.seed!(replacement_seed)
             x0 = [-0.5, -0.5]
             resumed = bboptimize(ctrl, x0)
             @test ctrl.optimizer.population[replaced_slot] == x0
@@ -198,6 +204,44 @@ using Random
             @test BlackBoxOptim.archive(ctrl.optimizer).num_candidates == 10
             @test best_candidate(resumed) == x0
             @test fitness.(pareto_frontier(resumed)) == [(-0.5, -0.5)]
+        end
+
+        @testset "Edit an archived slot after interrupted initialization" begin
+            for (name, replace!) in (
+                    ("Population setter", (pop, x) -> (pop[1] = x)),
+                    ("Population view", (pop, x) -> (BlackBoxOptim.viewer(pop, 1) .= x)),
+                )
+                @testset "$name" begin
+                    initial = fill(0.5, 2, 11)
+                    initial[:, 1] = [-1.0, 0.5]
+                    ctrl = nothing
+                    interrupted_once = false
+                    completed = Vector{Float64}[]
+                    function objective(x)
+                        if ctrl !== nothing
+                            if !interrupted_once && length(completed) == 1
+                                interrupted_once = true
+                                throw(InterruptException())
+                            end
+                            push!(completed, copy(x))
+                        end
+                        return (x[1], x[1])
+                    end
+                    ctrl, _ = restart_test_setup(0; Population = initial, objective)
+                    interrupted = bboptimize(ctrl)
+                    @test BlackBoxOptim.isinterrupted(interrupted)
+                    @test best_candidate(interrupted) == [-1.0, 0.5]
+                    @test BlackBoxOptim.f_calls(interrupted) == 1
+
+                    replacement = [0.75, 0.75]
+                    replace!(ctrl.optimizer.population, replacement)
+                    resumed = bboptimize(ctrl)
+                    @test BlackBoxOptim.f_calls(resumed) == length(completed) == 11
+                    @test count(==(replacement), completed) == 1
+                    @test [(params(point), fitness(point)) for point in pareto_frontier(resumed)] ==
+                        [([0.5, 0.5], (0.5, 0.5))]
+                end
+            end
         end
 
         @testset "Mixed-cache epsilon-box tie" begin
@@ -233,6 +277,7 @@ using Random
             partial[3] = missing_fitness
             for (description, population, expected_evaluations) in (
                     ("Uncached", initial_population, 10),
+                    ("Raw tuple cache", FitPopulation(copy(initial_population), (NaN, NaN), objective.(eachcol(initial_population)); ntransient = 1), 0),
                     ("Fully cached", FitPopulation(copy(initial_population), missing_fitness, cached; ntransient = 1), 0),
                     ("Partially cached", FitPopulation(copy(initial_population), missing_fitness, partial; ntransient = 1), 1),
                 )
@@ -268,7 +313,7 @@ using Random
 
             resumed = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (0) reached"
-            @test BlackBoxOptim.f_calls(resumed) == archive.num_candidates == 10
+            @test BlackBoxOptim.f_calls(resumed) == BlackBoxOptim.archive(ctrl.optimizer).num_candidates == 10
         end
 
         @testset "Positive cap with cached population" begin
