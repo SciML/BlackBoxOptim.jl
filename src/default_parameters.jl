@@ -15,6 +15,7 @@ const DefaultParameters = ParamsDict(
     :MaxTime => 0.0,
     :MaxFuncEvals => 0,
     :MaxSteps => 10000,
+    :_ArchiveStagnationDefaults => true, # Preserve provenance when parameters are flattened.
     :MinDeltaFitnessTolerance => 1.0e-50,
     :FitnessTolerance => 1.0e-8,
 

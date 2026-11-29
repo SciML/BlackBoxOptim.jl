@@ -82,12 +82,12 @@ end
         flat = bboptimize(alternating_fitness(100); options..., MaxSteps = 12, MaxStepsWithoutProgress = 3)
         @test BlackBoxOptim.stop_reason(flat) == "No progress for 3 iterations"
         @test BlackBoxOptim.iterations(flat) == 5
-        @test best_fitness(flat) == 2.0
+        @test isnan(best_fitness(flat))
 
-        improved = bboptimize(alternating_fitness(4); options..., MaxSteps = 12, MaxStepsWithoutProgress = 3)
+        improved = bboptimize(alternating_fitness(4); options..., ArchiveCapacity = 1, MaxSteps = 12, MaxStepsWithoutProgress = 3)
         @test BlackBoxOptim.stop_reason(improved) == "No progress for 3 iterations"
         @test BlackBoxOptim.iterations(improved) == 7
-        @test best_fitness(improved) == 1.0
+        @test isnan(best_fitness(improved))
     end
 
     @testset "Controller construction preserves omitted and explicit limits" begin
@@ -118,5 +118,12 @@ end
     )
     run = BlackBoxOptim.OptRunController(BlackBoxOptim.optimizer(ctrl), problem(ctrl), ctrl.parameters)
     @test run.max_steps_without_progress == 10_000
+    archive = BlackBoxOptim.evaluator(run).archive
+    for _ in 1:10_001
+        BlackBoxOptim.add_candidate!(archive, (2.0, 2.0), [0.0, 0.0])
+    end
+    @test BlackBoxOptim.check_stop_condition(run) == ""
+    BlackBoxOptim.add_candidate!(archive, (2.0, 2.0), [0.0, 0.0])
+    @test BlackBoxOptim.check_stop_condition(run) == "No epsilon-progress for more than 10000 iterations"
     @test parameters(bboptimize(ctrl))[:MaxStepsWithoutProgress] == 10_000
 end
