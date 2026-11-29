@@ -1,103 +1,123 @@
+"""
+    BlackBoxOptim
+
+Black-box optimization algorithms and utilities for optimizing objective
+functions without requiring gradients.
+"""
 module BlackBoxOptim
 
-using Distributions, StatsBase, Random, LinearAlgebra, Printf, Distributed, Compat
-using SpatialIndexing
+import Compat
+import Distributed
+using Distributed: RemoteChannel, remotecall_fetch, workers
+import Distributions
+using Distributions: Categorical, Cauchy, Distribution, Normal, rate, scale
+import LinearAlgebra
+using LinearAlgebra: Diagonal, I, isposdef, mul!, norm, svd, tr
+import Printf
 using Printf: @printf, @sprintf
-using Compat: String, view
+import Random
+using Random: rand!, randn!, randperm, shuffle!
+import Statistics
+using Statistics: mean, median, std
+import StatsAPI
+using StatsAPI: fit, weights
+import StatsBase
+using StatsBase: Weights, sample, wsum
 
-export  Optimizer, AskTellOptimizer, SteppingOptimizer, PopulationOptimizer,
-        bboptimize, bbsetup, compare_optimizers,
+export Optimizer, AskTellOptimizer, SteppingOptimizer, PopulationOptimizer,
+    bboptimize, bbsetup, compare_optimizers,
 
-        DiffEvoOpt, de_rand_1_bin, de_rand_1_bin_radiuslimited,
-        adaptive_de_rand_1_bin, adaptive_de_rand_1_bin_radiuslimited,
+    DiffEvoOpt, de_rand_1_bin, de_rand_1_bin_radiuslimited,
+    adaptive_de_rand_1_bin, adaptive_de_rand_1_bin_radiuslimited,
 
-        SeparableNESOpt, separable_nes,
-        XNESOpt, xnes, dxnes,
+    SeparableNESOpt, separable_nes,
+    XNESOpt, xnes, dxnes,
 
-        # Parameters
-        DictChain, Parameters, ParamsDictChain, ParamsDict,
-        chain, flatten,
+    # Parameters
+    DictChain, ParamsDictChain,
+    chain, flatten,
 
-        # Fitness
-        FitnessScheme,
-        ScalarFitnessScheme, ComplexFitnessScheme,
-        MinimizingFitnessScheme, MaximizingFitnessScheme,
-        IndexedTupleFitness, TupleFitnessScheme, ParetoFitnessScheme,
-        EpsDominanceFitnessScheme, EpsBoxDominanceFitnessScheme,
-        fitness_type, fitness_eltype, numobjectives,
-        is_minimizing, nafitness, isnafitness,
-        hat_compare, is_better, is_worse, same_fitness,
-        aggregate,
+    # Fitness
+    FitnessScheme,
+    ScalarFitnessScheme, ComplexFitnessScheme,
+    MinimizingFitnessScheme, MaximizingFitnessScheme,
+    IndexedTupleFitness, TupleFitnessScheme, ParetoFitnessScheme,
+    EpsDominanceFitnessScheme, EpsBoxDominanceFitnessScheme,
+    fitness_type, fitness_eltype, numobjectives,
+    is_minimizing, nafitness, isnafitness,
+    hat_compare, is_better, is_worse, same_fitness,
+    aggregate,
 
-        # Evaluator
-        #ProblemEvaluator,
+    # Evaluator
+    #ProblemEvaluator,
+    AbstractAsyncEvaluator, AbstractFitnessEvaluationJob,
+    update_fitness!, async_update_fitness!, sync_update_fitness,
 
-        # Problems
-        Problems,
-        OptimizationProblem, FunctionBasedProblem,
-        minimization_problem,
-        name, fitness_scheme_type, fitness_scheme, search_space, numdims, opt_value,
-        fitness_is_within_ftol, objfunc, fitness,
+    # Problems
+    Problems,
+    OptimizationProblem, FunctionBasedProblem,
+    minimization_problem,
+    name, fitness_scheme_type, fitness_scheme, search_space, numdims, opt_value,
+    fitness_is_within_ftol, objfunc, fitness,
 
-        # Problem factory/family
-        FunctionBasedProblemFamily, MinimizationProblemFamily,
-        fixed_dim_problem, instantiate,
+    # Problem factory/family
+    FunctionBasedProblemFamily, MinimizationProblemFamily,
+    fixed_dim_problem, instantiate,
 
-        save_fitness_history_to_csv_file,
+    save_fitness_history_to_csv_file,
 
-        # Archive
-        TopListArchive, EpsBoxArchive,
-        best_fitness, best_candidate,
-        last_top_fitness, delta_fitness, capacity,
-        width_of_confidence_interval, fitness_improvement_potential,
+    # Archive
+    TopListArchive, EpsBoxArchive,
+    best_fitness, best_candidate,
+    last_top_fitness, delta_fitness, capacity,
+    width_of_confidence_interval, fitness_improvement_potential,
 
-        # OptimizationResults
-        minimum, f_minimum, iteration_converged, parameters, population, pareto_frontier, params,
-        archived_fitness,
+    # OptimizationResults
+    f_minimum, iteration_converged, parameters, population, pareto_frontier, params,
+    archived_fitness,
 
-        # OptController
-        numruns, lastrun, problem,
+    # OptController
+    numruns, lastrun, problem,
 
-        # Search spaces
-        ParamBounds, Individual, SearchSpace, FixedDimensionSearchSpace,
-        RectSearchSpace, ContinuousRectSearchSpace, MixedPrecisionRectSearchSpace,
-        numdims, dimmin, dimmax, dimdelta, dimrange, dimdigits,
-        rand_individual, rand_individuals,
+    # Search spaces
+    SearchSpace, FixedDimensionSearchSpace,
+    RectSearchSpace, ContinuousRectSearchSpace, MixedPrecisionRectSearchSpace,
+    numdims, dimmin, dimmax, dimdelta, dimrange, dimdigits,
+    rand_individual, rand_individuals,
 
-        # Population
-        FitPopulation,
-        popsize,
+    # Population
+    FitPopulation,
+    popsize,
 
-        # Genetic operators
-        GeneticOperator, MutationOperator, CrossoverOperator, EmbeddingOperator,
-        NoMutation, MutationClock, GibbsMutationOperator, UniformMutation,
-        PolynomialMutation,
-        FixedGeneticOperatorsMixture, FAGeneticOperatorsMixture,
-        RandomBound,
-        SimpleSelector, RadiusLimitedSelector,
-        SimulatedBinaryCrossover, SimplexCrossover, UnimodalNormalDistributionCrossover,
-        ParentCentricCrossover,
+    # Genetic operators
+    GeneticOperator, MutationOperator, CrossoverOperator, EmbeddingOperator,
+    NoMutation, MutationClock, GibbsMutationOperator, UniformMutation,
+    PolynomialMutation,
+    FixedGeneticOperatorsMixture, FAGeneticOperatorsMixture,
+    RandomBound,
+    SimpleSelector, RadiusLimitedSelector,
+    SimulatedBinaryCrossover, SimplexCrossover, UnimodalNormalDistributionCrossover,
+    ParentCentricCrossover,
 
-        numparents, numchildren, apply!, adjust!,
+    numparents, numchildren, apply!, adjust!,
 
-        # Utilities
-        FrequencyAdapter, update!, frequencies,
-        name
+    # Utilities
+    FrequencyAdapter, update!, frequencies,
+    name
 
 module Utils
-    using Random
+    using Random: shuffle!
 
     include("utilities/latin_hypercube_sampling.jl")
     include("utilities/assign_ranks.jl")
     include("utilities/halton_sequence.jl")
 end
 
-const SI = SpatialIndexing
-
 include("search_space.jl")
 include("parameters.jl")
 include("fitness.jl")
 include("ntuple_fitness.jl")
+include("sliding_bitset.jl")
 
 include("problem.jl")
 
@@ -105,13 +125,13 @@ include("frequency_adaptation.jl")
 
 include("fit_individual.jl")
 include("archive.jl")
-include("archives/dominance_cone.jl")
 include("archives/epsbox_archive.jl")
 
 include("genetic_operators/genetic_operator.jl")
 
 include("evaluator.jl")
 include("parallel_evaluator.jl")
+include("multithread_evaluator.jl")
 
 include("population.jl")
 include("optimizer.jl")
@@ -130,8 +150,11 @@ include("direct_search_with_probabilistic_descent.jl")
 # multi-objective optimization algorithms
 include("borg_moea.jl")
 
+# Quality Diversity optimization algorithms
+#include("behavioral_space.jl")
+
 # End-user/top-level interface functions
-include(joinpath("problems", "problem_family.jl"))
+include("problems/problem_family.jl")
 include("optimization_methods.jl")
 include("default_parameters.jl")
 include("optimization_result.jl")
@@ -140,7 +163,40 @@ include("bboptimize.jl")
 include("compare_optimizers.jl")
 
 # Problems for testing
-include(joinpath("problems", "single_objective.jl"))
-include(joinpath("problems", "multi_objective.jl"))
+include("problems/single_objective.jl")
+include("problems/multi_objective.jl")
+
+"""
+    Problems
+
+Namespace for bundled example optimization problems.
+
+`Problems.examples` maps problem names to `OptimizationProblem` instances or
+`FunctionBasedProblemFamily` values.
+"""
+module Problems
+    using ..BlackBoxOptim: example_problems
+
+    const examples = example_problems
+end
+
+# GUIs and front-ends (to really use it, one needs HTTP to enable BlackBoxOptimRealtimePlotServerExt)
+include("gui/realtime_plot.jl")
+
+using PrecompileTools: @compile_workload, @setup_workload
+
+@setup_workload begin
+    precompile_objective(x) = sum(abs2, x)
+    @compile_workload begin
+        controller = bbsetup(
+            precompile_objective;
+            SearchRange = [(-1.0, 1.0), (-1.0, 1.0)],
+            Method = :random_search,
+            PopulationSize = 8,
+            TraceMode = :silent,
+        )
+        bboptimize(controller; MaxSteps = 1)
+    end
+end
 
 end # module BlackBoxOptim

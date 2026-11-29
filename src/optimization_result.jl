@@ -35,7 +35,7 @@ mutable struct OptimizationResults
     method_output::MethodOutput   # method-specific output
 
     function OptimizationResults(ctrl, oc)
-        new(
+        return new(
             string(oc.parameters[:Method]),
             stop_reason(ctrl),
             num_steps(ctrl),
@@ -44,7 +44,8 @@ mutable struct OptimizationResults
             num_func_evals(ctrl),
             fitness_scheme(evaluator(ctrl).archive),
             ArchiveOutput(evaluator(ctrl).archive),
-            MethodOutput(ctrl.optimizer))
+            MethodOutput(ctrl.optimizer)
+        )
     end
 end
 
@@ -52,6 +53,12 @@ stop_reason(or::OptimizationResults) = or.stop_reason
 iterations(or::OptimizationResults) = or.iterations
 start_time(or::OptimizationResults) = or.start_time
 elapsed_time(or::OptimizationResults) = or.elapsed_time
+
+"""
+    parameters(result::OptimizationResults)
+
+Return the effective parameter dictionary used by an optimization run.
+"""
 parameters(or::OptimizationResults) = or.parameters
 f_calls(or::OptimizationResults) = or.f_calls
 
@@ -78,20 +85,32 @@ end
 # Alternative nomenclature that mimics Optim.jl more closely.
 # FIXME should be it be enabled only for MinimizingFitnessScheme?
 Base.minimum(or::OptimizationResults) = best_candidate(or)
+
+"""
+    f_minimum(result::OptimizationResults)
+
+Return the best fitness value from an optimization result.
+"""
 f_minimum(or::OptimizationResults) = best_fitness(or)
+
 # FIXME lookup stop_reason
+"""
+    iteration_converged(result::OptimizationResults)
+
+Return `true` when the result used all configured optimization iterations.
+"""
 iteration_converged(or::OptimizationResults) = iterations(or) >= parameters(or)[:MaxSteps]
 isinterrupted(or::OptimizationResults) = stop_reason(or) == "InterruptException()"
 
 """
 `TopListArchive`-specific components of the optimization results.
 """
-struct TopListArchiveOutput{F,C} <: ArchiveOutput
+struct TopListArchiveOutput{F, C} <: ArchiveOutput
     best_fitness::F
     best_candidate::C
 
-    TopListArchiveOutput(archive::TopListArchive{F}) where F =
-        new{F,Individual}(best_fitness(archive), best_candidate(archive))
+    TopListArchiveOutput(archive::TopListArchive{F}) where {F} =
+        new{F, Individual}(best_fitness(archive), best_candidate(archive))
 end
 
 ArchiveOutput(archive::TopListArchive) = TopListArchiveOutput(archive)
@@ -99,13 +118,14 @@ ArchiveOutput(archive::TopListArchive) = TopListArchiveOutput(archive)
 """
 Wrapper for `FrontierIndividual` that allows easy access to the problem fitness.
 """
-struct FrontierIndividualWrapper{F,FA} <: FitIndividual{F}
+struct FrontierIndividualWrapper{F, FA} <: FitIndividual{F}
     inner::FrontierIndividual{FA}
     fitness::F
 
-    FrontierIndividualWrapper{F,FA}(
-            indi::FrontierIndividual{FA},
-            fit_scheme::FitnessScheme{FA}) where {F, FA} =
+    FrontierIndividualWrapper{F, FA}(
+        indi::FrontierIndividual{FA},
+        fit_scheme::FitnessScheme{FA}
+    ) where {F, FA} =
         new{F, FA}(indi, convert(F, fitness(indi), fit_scheme))
 end
 
@@ -115,24 +135,31 @@ archived_fitness(indi::FrontierIndividualWrapper) = fitness(indi.inner)
 """
 `EpsBoxArchive`-specific components of the optimization results.
 """
-struct EpsBoxArchiveOutput{N,F,FS<:EpsBoxDominanceFitnessScheme} <: ArchiveOutput
-    best_fitness::NTuple{N,F}
+struct EpsBoxArchiveOutput{N, F, FS <: EpsBoxDominanceFitnessScheme} <: ArchiveOutput
+    best_fitness::NTuple{N, F}
     best_candidate::Individual
-    frontier::Vector{FrontierIndividualWrapper{NTuple{N,F},IndexedTupleFitness{N,F}}} # inferred Pareto frontier
+    frontier::Vector{FrontierIndividualWrapper{NTuple{N, F}, IndexedTupleFitness{N, F}}} # inferred Pareto frontier
     fit_scheme::FS
 
-    function EpsBoxArchiveOutput(archive::EpsBoxArchive{N,F}) where {N,F}
+    function EpsBoxArchiveOutput(archive::EpsBoxArchive{N, F}) where {N, F}
         fit_scheme = fitness_scheme(archive)
-        FIW = FrontierIndividualWrapper{NTuple{N,F}, IndexedTupleFitness{N,F}}
-        new{N,F,typeof(fit_scheme)}(convert(NTuple{N,F}, best_fitness(archive), fit_scheme),
-                                    best_candidate(archive),
-                                    FIW[FIW(frontel, fit_scheme) for frontel in pareto_frontier(archive)],
-                                    fit_scheme)
+        FIW = FrontierIndividualWrapper{NTuple{N, F}, IndexedTupleFitness{N, F}}
+        return new{N, F, typeof(fit_scheme)}(
+            convert(NTuple{N, F}, best_fitness(archive), fit_scheme),
+            best_candidate(archive),
+            FIW[FIW(frontel, fit_scheme) for frontel in pareto_frontier(archive)],
+            fit_scheme
+        )
     end
 end
 
 ArchiveOutput(archive::EpsBoxArchive) = EpsBoxArchiveOutput(archive)
 
+"""
+    pareto_frontier(result::OptimizationResults)
+
+Return the Pareto frontier stored in a multi-objective optimization result.
+"""
 pareto_frontier(or::OptimizationResults) = or.archive_output.frontier
 
 """
@@ -143,10 +170,15 @@ struct PopulationOptimizerOutput{P} <: MethodOutput
     population::P
 
     # FIXME PO is only required so that julia doesn't think it's an old inner ctor syntax
-    PopulationOptimizerOutput(method::PO) where {PO<:PopulationOptimizer} =
+    PopulationOptimizerOutput(method::PO) where {PO <: PopulationOptimizer} =
         new{typeof(population(method))}(population(method))
 end
 
 MethodOutput(optimizer::PopulationOptimizer) = PopulationOptimizerOutput(optimizer)
 
+"""
+    population(result::OptimizationResults)
+
+Return the final optimizer population stored in an optimization result.
+"""
 population(or::OptimizationResults) = or.method_output.population

@@ -15,12 +15,110 @@ problem_summary(e::Evaluator) = "$(name(e.problem))_$(numdims(e))d"
 shutdown!(e::Evaluator) = e # do nothing
 
 """
+    update_fitness!([f], eval::Evaluator, candidate::Candidate; force::Bool=false) -> Candidate
+
+Calculate fitness of `candidate` and optionally apply `f`.
+`force` specifies whether to re-evaluate fitness, if the candidate already has non-NA one.
+"""
+function update_fitness!(f::Any, e::Evaluator, candidate::Candidate; force::Bool = false)
+    # evaluate fitness if not known yet
+    if force || isnafitness(candidate.fitness, fitness_scheme(e.archive))
+        candidate.fitness = fitness(candidate.params, e, candidate.tag)
+        (f !== nothing) && f(candidate)
+    end
+    return candidate
+end
+
+update_fitness!(e::Evaluator, candidate::Candidate; force::Bool = false) =
+    update_fitness!(nothing, e, candidate, force = force)
+
+"""
+    update_fitness!([f], eval::Evaluator, candidates; force::Bool=false)
+
+Calculate fitness of `candidates` and optionally apply `f` to each processed one.
+`force` specifies if already existing non-NA fitnesses should be re-evaluated.
+"""
+function update_fitness!(f::Any, e::Evaluator, candidates::Any; force::Bool = false)
+    fs = fitness_scheme(e.archive)
+    for candi in candidates
+        if force || isnafitness(fitness(candi), fs)
+            update_fitness!(f, e, candi)
+        end
+    end
+    return candidates
+end
+
+update_fitness!(e::Evaluator, candidates::Any; force::Bool = false) =
+    update_fitness!(nothing, e, candidates, force = force)
+
+"""
+The abstract base type for asynchronous evaluators.
+
+Asynchronous evaluator allows submitting fitness calculation requests via
+[`async_update_fitness!`](@ref) method that returns
+[`AbstractFitnessEvaluationJob`](@ref) object without waiting for
+the calculation completion. Job object could then be passed to
+[`sync_update_fitness`](@ref) that waits until fitnesses for all specified jobs
+is calculated.
+"""
+abstract type AbstractAsyncEvaluator{P <: OptimizationProblem} <: Evaluator{P} end
+
+"""
+The abstract base type for the fitness evaluation jobs returned by
+[`async_update_fitness!`](@ref) and accepted by [`sync_update_fitness`](@ref).
+
+One can also check whether the fitness completed with `Base.isready`.
+"""
+abstract type AbstractFitnessEvaluationJob{F} end
+
+"""
+    async_update_fitness!(eval::AbstractAsyncEvaluator, candidates::Any;
+                          force::Bool=false) ->
+                          Union{AbstractFitnessEvaluationJob, Nothing}
+
+Asynchronously calculate the fitnesses.
+*candidates* should support the `iterate()` interface and return
+`Candidate` elements.
+
+Returns [`AbstractFitnessEvaluationJob`](@ref) or `nothing` if *candidates*
+does not contain any candidates.
+
+# Arguments
+ - `force::Bool`: force fitness calculation even if the candidate already has
+   non-NA fitness
+
+See also: [`sync_update_fitness`](@ref)
+"""
+async_update_fitness!
+
+"""
+    sync_fitness_update([f], job::AbstractFitnessEvaluationJob,
+                        eval::AbstractAsyncEvaluator)
+
+Waits until fitnesses for `job` are calculated and optionally applies `f`
+function to each processed candidate.
+
+See also: [`async_update_fitness!`](@ref), [`update_fitness!`](@ref).
+"""
+sync_update_fitness
+
+"""
+    is_stopping(eval::AbstractAsyncEvaluator) -> Bool
+
+Check if the evaluator is in the shutdown sequence.
+
+When the evaluator is being shut down, it waits for the workers to finish
+their jobs and stop, no new jobs could be submitted.
+"""
+is_stopping
+
+"""
 Default implementation of the `Evaluator`.
 
 `FP` is the original problem's fitness type
 `FA` is the fitness type actually stored by the archive.
 """
-mutable struct ProblemEvaluator{FP, FA, A<:Archive, P<:OptimizationProblem} <: Evaluator{P}
+mutable struct ProblemEvaluator{FP, FA, A <: Archive, P <: OptimizationProblem} <: Evaluator{P}
     # FIXME F is the fitness type of the problem, but with current Julia it's
     # not possible to get and use it at declaration type
     problem::P
@@ -28,10 +126,11 @@ mutable struct ProblemEvaluator{FP, FA, A<:Archive, P<:OptimizationProblem} <: E
     num_evals::Int
     last_fitness::FP
 
-    ProblemEvaluator(problem::P, archive::A) where {P<:OptimizationProblem, A<:Archive} =
-        new{fitness_type(fitness_scheme(problem)),fitness_type(archive),A,P}(
-                problem, archive,
-                0, nafitness(fitness_scheme(problem)))
+    ProblemEvaluator(problem::P, archive::A) where {P <: OptimizationProblem, A <: Archive} =
+        new{fitness_type(fitness_scheme(problem)), fitness_type(archive), A, P}(
+        problem, archive,
+        0, nafitness(fitness_scheme(problem))
+    )
 end
 
 ProblemEvaluator(problem::OptimizationProblem; archiveCapacity::Int = 10) =
@@ -48,7 +147,7 @@ parameters and calculated fitness.
 
 Returns the fitness in the archived format.
 """
-function fitness(params::Individual, e::ProblemEvaluator, tag::Int=0)
+function fitness(params::Individual, e::ProblemEvaluator, tag::Int = 0)
     e.last_fitness = fit = fitness(params, e.problem)
     e.num_evals += 1
     fita = archived_fitness(fit, e.archive)
@@ -80,26 +179,13 @@ function best_of(candidate1::Individual, candidate2::Individual, e::Evaluator)
     end
 end
 
-function update_fitness!(e::ProblemEvaluator{FP,FA}, candidate::Candidate{FA}) where {FP,FA}
-    # evaluate fitness if not known yet
-    if isnafitness(candidate.fitness, fitness_scheme(e.archive))
-        candidate.fitness = fitness(candidate.params, e, candidate.tag)
-    end
-    return candidate
-end
-
-function update_fitness!(e::ProblemEvaluator{FP,FA}, candidates::AbstractVector{Candidate{FA}}) where {FP,FA}
-    @inbounds for candidate in candidates
-        update_fitness!(e, candidate)
-    end
-    return candidates
-end
-
 function rank_by_fitness!(e::Evaluator, candidates::AbstractVector{<:Candidate})
     fs = fitness_scheme(e)
-    sort!(update_fitness!(e, candidates);
-          # FIXME use lt=fitness_scheme(a) when v0.5 #14919 would be fixed
-          by=fitness, lt=(x, y) -> is_better(x, y, fs))
+    return sort!(
+        update_fitness!(e, candidates);
+        # FIXME use lt=fitness_scheme(a) when v0.5 #14919 would be fixed
+        by = fitness, lt = (x, y) -> is_better(x, y, fs)
+    )
 end
 
 # called by check_stop_condition(OptRunController)
