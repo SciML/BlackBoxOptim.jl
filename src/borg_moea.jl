@@ -4,7 +4,7 @@ Borg MOEA algorithm.
 Based on Hadka & Reed, "Borg: An Auto-Adaptive Many-Objective Evolutionary Computing
 Framework", Evol. Comp. 2013
 """
-mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M <: GeneticOperator, E <: EmbeddingOperator} <: SteppingOptimizer
+mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M <: GeneticOperator, E <: EmbeddingOperator, C} <: SteppingOptimizer
     evaluator::V
     population::P     # candidates, NOTE index one is always reserved for one archive parent for recombination
     rand_check_order::Vector{Int} # random population check order
@@ -15,6 +15,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
     last_restart::Int
     last_wrecombinate_update::Int
     next_initial_candidate::Int
+    pending_initial_fitness::C # raw evaluations awaiting aggregation, keyed by population slot
 
     τ::Float64        # tournament size, fraction of the population
     γ::Float64        # recommended population-to-archive ratio
@@ -62,8 +63,9 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
-        return new{typeof(fit_scheme), typeof(evaluator), P, M, E}(
-            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0, 1,
+        pending = isnothing(max_restarts) ? nothing : Dict{Int, Tuple{Individual, fitness_type(problem)}}()
+        return new{typeof(fit_scheme), typeof(evaluator), P, M, E, typeof(pending)}(
+            evaluator, pop, Vector{Int}(), 0, 0, 0, 0, 0, 1, pending,
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
@@ -118,15 +120,16 @@ end
 archive(alg::BorgMOEA) = alg.evaluator.archive
 
 function set_candidate!(o::BorgMOEA, x0)
-    if o.max_restarts !== nothing && o.n_steps == 0 && o.next_initial_candidate > 1
+    if o.max_restarts !== nothing && o.n_steps == 0 && (o.next_initial_candidate > 1 || !isempty(o.pending_initial_fitness))
         # The starting point can replace a candidate already recorded during initialization.
         a = archive(o)
         fresh_archive = EpsBoxArchive(fitness_scheme(a); max_size = capacity(a))
         return Base.disable_sigint() do
-            candidate = set_candidate!(o.population, x0)
+            ix = replace_random_candidate!(o.population, x0)
+            delete!(o.pending_initial_fitness, ix)
             o.evaluator.archive = fresh_archive
             o.next_initial_candidate = 1
-            return candidate
+            return x0
         end
     end
     return set_candidate!(o.population, x0)
@@ -315,13 +318,20 @@ function initialize_capped_population!(alg::BorgMOEA)
     evaluator = alg.evaluator
     a = archive(alg)
     p = problem(evaluator)
+    pending = alg.pending_initial_fitness
     for ix in alg.next_initial_candidate:popsize(pop)
         candidate = pop[ix]
         cached_fitness = fitness(pop, ix)
         objective_fitness = if isnafitness(cached_fitness, fitness_scheme(a))
-            evaluator.last_fitness = fitness(candidate, p)
-            evaluator.num_evals += 1
-            evaluator.last_fitness
+            if !haskey(pending, ix) || !isequal(first(pending[ix]), candidate)
+                raw = fitness(candidate, p)
+                Base.disable_sigint() do
+                    pending[ix] = (candidate, raw)
+                    evaluator.last_fitness = raw
+                    evaluator.num_evals += 1
+                end
+            end
+            last(pending[ix])
         else
             convert(fitness_type(p), cached_fitness)
         end
@@ -330,6 +340,7 @@ function initialize_capped_population!(alg::BorgMOEA)
         Base.disable_sigint() do
             add_candidate!(a, fit, candidate, 0, num_evals(evaluator))
             pop.fitness[ix] = fit
+            delete!(pending, ix)
             alg.next_initial_candidate = ix + 1
         end
     end

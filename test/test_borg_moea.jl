@@ -96,6 +96,78 @@ using Random
             @test sort!(fitness.(pareto_frontier(resumed))) == [(0.25, 0.75), (0.75, 0.25)]
         end
 
+        @testset "Interrupted aggregation of an initial evaluation" begin
+            Random.seed!(1234)
+            replaced_slot = rand(copy(Random.default_rng()), 1:10)
+            x0 = [-1.0, -1.0]
+            function replace_pending!(ctrl)
+                ctrl.optimizer.population[replaced_slot] = x0
+                return bboptimize(ctrl)
+            end
+            with_x0(ctrl) = bboptimize(ctrl, x0)
+            for (name, pending_slot, resume, expected_calls, expected_front) in (
+                    ("Resume", 2, bboptimize, 10, [(1.0, 1.0)]),
+                    ("Replace pending slot", replaced_slot, with_x0, 11, [(2.0, 2.0)]),
+                    ("Edit pending population entry", replaced_slot, replace_pending!, 11, [(2.0, 2.0)]),
+                    ("Replace earlier slot", 10, with_x0, 11, [(1.0, 1.0)]),
+                )
+                @testset "$name" begin
+                    individuals = zeros(2, 11)
+                    individuals[:, pending_slot] .= 0.5
+                    pending_calls = 0
+                    function objective(x)
+                        if x[1] == 0.5
+                            pending_calls += 1
+                            return pending_calls == 1 ? (1.0, 1.0) : (-1.0, -1.0)
+                        end
+                        return (2.0, 2.0)
+                    end
+                    interrupt = true
+                    function aggregator(fit)
+                        if interrupt && fit == (1.0, 1.0)
+                            interrupt = false
+                            throw(InterruptException())
+                        end
+                        return sum(fit)
+                    end
+                    ctrl, calls = restart_test_setup(
+                        0; Population = individuals, objective,
+                        FitnessScheme = ParetoFitnessScheme{2}(aggregator = aggregator)
+                    )
+                    interrupted = bboptimize(ctrl)
+                    @test BlackBoxOptim.isinterrupted(interrupted)
+                    @test BlackBoxOptim.f_calls(interrupted) == length(calls) == pending_slot
+
+                    Random.seed!(1234)
+                    resumed = resume(ctrl)
+                    @test BlackBoxOptim.f_calls(resumed) == length(calls) == expected_calls
+                    @test pending_calls == 1
+                    @test fitness.(pareto_frontier(resumed)) == expected_front
+                end
+            end
+        end
+
+        @testset "Interruption before the first archive entry" begin
+            ctrl = nothing
+            interrupt = true
+            function objective(_)
+                if ctrl !== nothing && interrupt
+                    interrupt = false
+                    throw(InterruptException())
+                end
+                return (1.0, 1.0)
+            end
+            ctrl, _ = restart_test_setup(0; objective)
+            interrupted = bboptimize(ctrl)
+            @test BlackBoxOptim.isinterrupted(interrupted)
+            @test BlackBoxOptim.f_calls(interrupted) == 0
+            @test isnothing(best_candidate(interrupted))
+            @test isempty(pareto_frontier(interrupted))
+            resumed = bboptimize(ctrl)
+            @test BlackBoxOptim.f_calls(resumed) == 10
+            @test fitness.(pareto_frontier(resumed)) == [(1.0, 1.0)]
+        end
+
         @testset "Starting point after interrupted initialization" begin
             Random.seed!(1234)
             replaced_slot = rand(copy(Random.default_rng()), 1:10)

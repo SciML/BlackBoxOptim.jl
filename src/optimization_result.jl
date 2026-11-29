@@ -137,7 +137,7 @@ archived_fitness(indi::FrontierIndividualWrapper) = fitness(indi.inner)
 """
 struct EpsBoxArchiveOutput{N, F, FS <: EpsBoxDominanceFitnessScheme} <: ArchiveOutput
     best_fitness::NTuple{N, F}
-    best_candidate::Individual
+    best_candidate::Union{Nothing, Individual}
     frontier::Vector{FrontierIndividualWrapper{NTuple{N, F}, IndexedTupleFitness{N, F}}} # inferred Pareto frontier
     fit_scheme::FS
 
