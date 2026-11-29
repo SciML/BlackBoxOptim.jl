@@ -131,14 +131,15 @@ end
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)
     if alg.n_steps == 0
+        if alg.max_restarts === 0
+            archive_initial_population!(alg)
+            alg.n_steps += 1
+            return alg
+        end
         # make sure fitness is calculated for every population member when starting,
         # it guarantees that no Pareto set elements would be lost when continuing
         # optimization and using the previous pareto_frontier() as the starting population
         update_population_fitness!(alg)
-        if alg.max_restarts === 0
-            alg.n_steps += 1
-            return alg
-        end
     end
     restart_limit_reached(alg) && return alg
 
@@ -292,6 +293,25 @@ function trace_state(io::IO, alg::BorgMOEA, mode::Symbol)
             )
         end
     end
+end
+
+function archive_initial_population!(alg::BorgMOEA)
+    pop = alg.population
+    evaluator = alg.evaluator
+    a = archive(alg)
+    objective_fitness_type = fitness_type(problem(evaluator))
+    for candidate in PopulationCandidatesIterator(pop, nothing)
+        if isnafitness(fitness(candidate), fitness_scheme(a))
+            update_fitness!(evaluator, candidate)
+            pop.fitness[candidate.index] = candidate.fitness
+        else
+            # Reindex cached objective values using the current archive's fitness scheme.
+            objective_fitness = convert(objective_fitness_type, fitness(candidate))
+            add_candidate!(a, objective_fitness, candidate.params, candidate.tag, num_evals(evaluator))
+        end
+        release_candi(pop, candidate)
+    end
+    return nothing
 end
 
 update_population_fitness!(alg::BorgMOEA) =

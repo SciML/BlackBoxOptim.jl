@@ -141,7 +141,7 @@ In addition to the `Method` parameter, there are many other parameters you can c
 * `MaxFuncEvals`: How many evaluations that are allowed of the function being optimized.
 * `MaxRestarts` (`:borg_moea` only) caps the total number of Borg restarts across all runs of a controller.
   The default `nothing` leaves restarts uncapped. Finite caps require serial evaluation. Use `NThreads=0` and leave `Workers` empty.
-  Set the cap to `0` to evaluate the initial population and return its Pareto front.
+  Set the cap to `0` to return the initial population's Pareto front, reusing cached fitness values when available.
   A positive integer allows that many restarts, including evaluations used to refill the population on the final restart.
   Borg then stops before the next recombination. Once the cap is reached, calling `bboptimize(controller)` again returns
   results from the existing archive with zero additional steps or objective evaluations. Set the cap when creating the

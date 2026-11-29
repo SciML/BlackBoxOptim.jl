@@ -71,21 +71,55 @@ include("helper.jl")
         end
 
         @testset "Zero restarts" begin
+            objective(x) = (x[1]^2, x[2]^2)
             initial_population = fill(0.875, 2, 11)
             initial_population[:, 2] = [-0.5, 0.75]
             initial_population[:, 3] = [0.75, -0.5]
             initial_population[:, end] .= 0.0 # Reserved transient candidate.
-            ctrl, evaluation_restarts = restart_test_setup(
-                0; Population = initial_population, objective = x -> (x[1]^2, x[2]^2)
+            # Use different epsilon boxes for the cached values and the result archive.
+            cached_scheme = EpsBoxDominanceFitnessScheme{2}(1.0)
+            cached = [convert(IndexedTupleFitness, objective(x), cached_scheme) for x in eachcol(initial_population)]
+            missing_fitness = nafitness(cached_scheme)
+            partial = copy(cached)
+            partial[3] = missing_fitness
+            for (description, population, expected_evaluations) in (
+                    ("Uncached", initial_population, 10),
+                    ("Fully cached", FitPopulation(copy(initial_population), missing_fitness, cached; ntransient = 1), 0),
+                    ("Partially cached", FitPopulation(copy(initial_population), missing_fitness, partial; ntransient = 1), 1),
+                )
+                @testset "$description" begin
+                    ctrl, evaluation_restarts = restart_test_setup(0; Population = population, objective = objective)
+                    alg = ctrl.optimizer
+                    res = bboptimize(ctrl)
+                    @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (0) reached"
+                    @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 0
+                    @test BlackBoxOptim.iterations(res) == 1
+                    @test BlackBoxOptim.f_calls(res) == length(evaluation_restarts) == expected_evaluations
+                    frontier = sort!([(Tuple(params(point)), fitness(point)) for point in pareto_frontier(res)])
+                    @test frontier == [((-0.5, 0.75), (0.25, 0.5625)), ((0.75, -0.5), (0.5625, 0.25))]
+                end
+            end
+        end
+
+        @testset "Cumulative restart cap and final refill" begin
+            evaluations_by_step = Int[]
+            ctrl, _ = restart_test_setup(
+                3; MaxSteps = 1, CallbackInterval = 0.0,
+                CallbackFunction = run -> push!(evaluations_by_step, BlackBoxOptim.num_func_evals(run))
             )
             alg = ctrl.optimizer
-            res = bboptimize(ctrl)
-            @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (0) reached"
-            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 0
-            @test BlackBoxOptim.iterations(res) == 1
-            @test BlackBoxOptim.f_calls(res) == length(evaluation_restarts) == 10
-            frontier = sort!([(Tuple(params(point)), fitness(point)) for point in pareto_frontier(res)])
-            @test frontier == [((-0.5, 0.75), (0.25, 0.5625)), ((0.75, -0.5), (0.5625, 0.25))]
+            budgeted = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(budgeted) == "Max number of steps (1) reached"
+            @test BlackBoxOptim.iterations(budgeted) == 2
+            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 2
+
+            capped = bboptimize(ctrl; MaxSteps = 10)
+            @test BlackBoxOptim.general_stop_reason(capped) == "Max number of restarts (3) reached"
+            @test BlackBoxOptim.iterations(capped) == 1
+            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 3
+            # The final refill keeps the sole archive member and evaluates nine mutants.
+            @test length(evaluations_by_step) == 3
+            @test evaluations_by_step[end] - evaluations_by_step[end - 1] == 9
         end
 
         @testset "Final restart and continuation" begin
