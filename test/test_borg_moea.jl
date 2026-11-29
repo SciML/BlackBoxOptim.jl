@@ -46,11 +46,11 @@ include("helper.jl")
 
     @testset "MaxRestarts option" begin
         function restart_test_setup(max_restarts; objective = _ -> (0.0, 0.0), kwargs...)
-            evaluation_restarts = Int[]
+            evaluation_restart_steps = Int[]
             ctrl = nothing
             function tracked_objective(x)
                 if ctrl !== nothing
-                    push!(evaluation_restarts, ctrl.optimizer.n_restarts)
+                    push!(evaluation_restart_steps, ctrl.optimizer.last_restart)
                 end
                 return objective(x)
             end
@@ -60,7 +60,7 @@ include("helper.jl")
                 RestartCheckPeriod = 1, MaxStepsWithoutEpsProgress = 0,
                 MaxRestarts = max_restarts, MaxSteps = 10, TraceMode = :silent, kwargs...
             )
-            return ctrl, evaluation_restarts
+            return ctrl, evaluation_restart_steps
         end
 
         @testset "Serial evaluator required" begin
@@ -88,13 +88,13 @@ include("helper.jl")
                     ("Partially cached", FitPopulation(copy(initial_population), missing_fitness, partial; ntransient = 1), 1),
                 )
                 @testset "$description" begin
-                    ctrl, evaluation_restarts = restart_test_setup(0; Population = population, objective = objective)
+                    ctrl, evaluation_restart_steps = restart_test_setup(0; Population = population, objective = objective)
                     alg = ctrl.optimizer
                     res = bboptimize(ctrl)
                     @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (0) reached"
                     @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 0
                     @test BlackBoxOptim.iterations(res) == 1
-                    @test BlackBoxOptim.f_calls(res) == length(evaluation_restarts) == expected_evaluations
+                    @test BlackBoxOptim.f_calls(res) == length(evaluation_restart_steps) == expected_evaluations
                     frontier = sort!([(Tuple(params(point)), fitness(point)) for point in pareto_frontier(res)])
                     @test frontier == [((-0.5, 0.75), (0.25, 0.5625)), ((0.75, -0.5), (0.5625, 0.25))]
                 end
@@ -122,15 +122,47 @@ include("helper.jl")
             @test evaluations_by_step[end] - evaluations_by_step[end - 1] == 9
         end
 
+        @testset "Interrupted final refill" begin
+            for interrupt_at in (1, 3)
+                @testset "Evaluation $interrupt_at" begin
+                    refill_calls = 0
+                    ctrl = nothing
+                    function objective(_)
+                        if ctrl !== nothing && BlackBoxOptim.archive(ctrl.optimizer).n_restarts > 0
+                            refill_calls += 1
+                            refill_calls == interrupt_at && throw(InterruptException())
+                        end
+                        return (0.0, 0.0)
+                    end
+                    ctrl, _ = restart_test_setup(1; objective)
+                    alg = ctrl.optimizer
+                    interrupted = bboptimize(ctrl)
+                    @test BlackBoxOptim.isinterrupted(interrupted)
+                    @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 1
+                    @test refill_calls == interrupt_at
+                    @test BlackBoxOptim.f_calls(interrupted) == 10 + interrupt_at - 1
+
+                    resumed = bboptimize(ctrl)
+                    @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (1) reached"
+                    @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 1
+                    @test alg.last_restart == alg.n_steps == BlackBoxOptim.iterations(resumed) == 1
+                    @test BlackBoxOptim.f_calls(resumed) == 19
+                    @test refill_calls == 10
+                end
+            end
+        end
+
         @testset "Final restart and continuation" begin
-            ctrl, evaluation_restarts = restart_test_setup(3)
+            ctrl, evaluation_restart_steps = restart_test_setup(3)
             alg = ctrl.optimizer
             res = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (3) reached"
             @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 3
             @test alg.n_steps == alg.last_restart == BlackBoxOptim.iterations(res) == 3
-            @test count(>=(3), evaluation_restarts) == 0
-            calls = length(evaluation_restarts)
+            # Restarts occur on every step. Step three's refill must finish before its
+            # completion can be visible to a subsequent objective call.
+            @test count(>=(3), evaluation_restart_steps) == 0
+            calls = length(evaluation_restart_steps)
 
             resumed = bboptimize(ctrl)
             @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (3) reached"
@@ -138,7 +170,7 @@ include("helper.jl")
             @test alg.n_steps == 3
             @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 3
             @test BlackBoxOptim.f_calls(resumed) == BlackBoxOptim.f_calls(res)
-            @test length(evaluation_restarts) == calls
+            @test length(evaluation_restart_steps) == calls
         end
 
         @testset "Budget precedence" begin
