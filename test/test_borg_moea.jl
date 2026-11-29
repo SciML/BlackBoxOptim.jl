@@ -43,13 +43,67 @@ include("helper.jl")
             fitness_scheme(res), Val{length(best_candidate(res))}
         ) < 0.13
     end
+
     @testset "MaxRestarts option" begin
-        res = bboptimize(
-            BlackBoxOptim.Schaffer1Family; Method = :borg_moea,
-            FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
-            SearchRange = (-10.0, 10.0), NumDimensions = 2, ϵ = 0.01,
-            MaxRestarts = 3, MaxSteps = 100000, TraceMode = :silent
-        )
-        @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (3) reached"
+        function restart_test_setup(max_restarts; kwargs...)
+            evaluation_restarts = Int[]
+            ctrl = nothing
+            function objective(_)
+                if ctrl !== nothing
+                    push!(evaluation_restarts, ctrl.optimizer.n_restarts)
+                end
+                return (0.0, 0.0)
+            end
+            ctrl = bbsetup(
+                objective; Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
+                SearchRange = (-1.0, 1.0), NumDimensions = 2, PopulationSize = 10,
+                RestartCheckPeriod = 1, MaxStepsWithoutEpsProgress = 0,
+                MaxRestarts = max_restarts, MaxSteps = 10, TraceMode = :silent, kwargs...
+            )
+            return ctrl, evaluation_restarts
+        end
+
+        @testset "Zero restarts" begin
+            ctrl, evaluation_restarts = restart_test_setup(0)
+            alg = ctrl.optimizer
+            res = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (0) reached"
+            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 0
+            @test BlackBoxOptim.iterations(res) == 1
+            @test BlackBoxOptim.f_calls(res) == length(evaluation_restarts) == 10
+            @test !isempty(pareto_frontier(res))
+        end
+
+        @testset "Final restart and continuation" begin
+            ctrl, evaluation_restarts = restart_test_setup(3)
+            alg = ctrl.optimizer
+            res = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (3) reached"
+            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 3
+            @test alg.n_steps == alg.last_restart == BlackBoxOptim.iterations(res) == 3
+            @test count(>=(3), evaluation_restarts) == 0
+            calls = length(evaluation_restarts)
+
+            resumed = bboptimize(ctrl)
+            @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (3) reached"
+            @test BlackBoxOptim.iterations(resumed) == 0
+            @test alg.n_steps == 3
+            @test alg.n_restarts == BlackBoxOptim.archive(alg).n_restarts == 3
+            @test BlackBoxOptim.f_calls(resumed) == BlackBoxOptim.f_calls(res)
+            @test length(evaluation_restarts) == calls
+        end
+
+        @testset "Budget precedence" begin
+            for (budget, stop_reason) in (
+                    ((; MaxSteps = 2), "Max number of steps (2) reached"),
+                    ((; MaxFuncEvals = 33), "Max number of function evaluations (33) reached"),
+                )
+                ctrl, _ = restart_test_setup(3; budget...)
+                res = bboptimize(ctrl)
+                @test BlackBoxOptim.iterations(res) == 3
+                @test ctrl.optimizer.n_restarts == 3
+                @test BlackBoxOptim.general_stop_reason(res) == stop_reason
+            end
+        end
     end
 end

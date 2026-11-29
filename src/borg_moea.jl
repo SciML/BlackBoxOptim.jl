@@ -51,6 +51,10 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = fitness_scheme(problem)
         isa(fit_scheme, TupleFitnessScheme) || throw(ArgumentError("BorgMOEA can only solve problems with `TupleFitnessScheme`"))
         !isempty(recombinate) || throw(ArgumentError("No recombinate operators specified"))
+        max_restarts = get(params, :MaxRestarts, nothing)
+        if max_restarts !== nothing && !(max_restarts isa Integer && 0 <= max_restarts <= typemax(Int))
+            throw(ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as Int"))
+        end
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
@@ -59,7 +63,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
-            params[:MaxStepsWithoutEpsProgress], params[:MaxRestarts],
+            params[:MaxStepsWithoutEpsProgress], max_restarts,
             recombinate, nothing,
             TournamentSelector(fit_scheme, ceil(Int, params[:τ] * popsize(pop))), modify, embed
         )
@@ -111,8 +115,11 @@ archive(alg::BorgMOEA) = alg.evaluator.archive
 
 set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
 
+restart_limit_reached(alg::BorgMOEA) =
+    alg.max_restarts !== nothing && alg.n_restarts >= alg.max_restarts
+
 function check_stop_condition(alg::BorgMOEA, ctrl)
-    if alg.max_restarts !== nothing && alg.n_restarts >= alg.max_restarts
+    if alg.n_steps > 0 && restart_limit_reached(alg)
         return "Max number of restarts ($(alg.max_restarts)) reached"
     end
     return ""
@@ -125,7 +132,12 @@ function step!(alg::BorgMOEA)
         # it guarantees that no Pareto set elements would be lost when continuing
         # optimization and using the previous pareto_frontier() as the starting population
         update_population_fitness!(alg)
+        if alg.max_restarts === 0
+            alg.n_steps += 1
+            return alg
+        end
     end
+    restart_limit_reached(alg) && return alg
 
     alg.n_steps += 1
     if alg.n_steps >= alg.last_restart_check + alg.restart_check_period
@@ -136,7 +148,12 @@ function step!(alg::BorgMOEA)
                     (abs(popsize(alg.population) - alg.γ * length(archive(alg))) >= alg.γ_δ * length(archive(alg)))
             ) ||
                 noprogress_streak(archive(alg), since_restart = true) >= alg.max_steps_without_ϵ_progress
+            if alg.max_restarts === alg.n_restarts + 1
+                # Finish any outstanding recombination evaluations before the final restart.
+                prepare_recombination(alg)
+            end
             restart!(alg)
+            restart_limit_reached(alg) && return alg
         end
     end
     if alg.n_steps >= alg.last_wrecombinate_update + alg.wrecombinate_update_period

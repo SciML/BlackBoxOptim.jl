@@ -139,6 +139,12 @@ In addition to the `Method` parameter, there are many other parameters you can c
 
 * `MaxTime`: For how long can the optimization run? Defaults to `false` which means that number of iterations is the given budget, rather than time.
 * `MaxFuncEvals`: How many evaluations that are allowed of the function being optimized.
+* `MaxRestarts` (`:borg_moea` only) caps the total number of Borg restarts across all runs of a controller.
+  The default `nothing` leaves restarts uncapped. Set it to `0` to evaluate the initial population and return its Pareto front.
+  A positive integer allows that many restarts, including evaluations used to refill the population on the final restart.
+  Borg then stops before the next recombination. Once the cap is reached, calling `bboptimize(controller)` again returns
+  results from the existing archive with zero additional steps or objective evaluations. Set the cap when creating the
+  controller with `bbsetup` or when calling `bboptimize` on a new problem.
 * `TraceMode`: How optimization progress should be displayed (`:silent`, `:compact`, `:verbose`). Defaults to `:compact` that outputs current number of fitness evaluations and best value each `TraceInterval` seconds.
 * `PopulationSize`: How large is the initial population for population-based optimizers? Defaults to `50`.
 * `TargetFitness`. Allows to specify the value of the best fitness for a given problem. The algorithm stops as soon as the distance between the current `best_fitness()` and `TargetFitness` is less than `FitnessTolerance`.

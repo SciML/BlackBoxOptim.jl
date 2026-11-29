@@ -319,6 +319,14 @@ end
 Run optimization until one of the stopping conditions are satisfied.
 """
 function run!(ctrl::OptRunController)
+    # An optimizer may already have reached a cumulative limit on a previous run.
+    if !isempty(check_stop_condition(ctrl.optimizer, ctrl))
+        ctrl.start_time = time()
+        ctrl.stop_reason = check_stop_condition(ctrl)
+        ctrl.stop_time = time()
+        return ctrl.stop_reason
+    end
+
     trace(ctrl, "Starting optimization with optimizer $(name(ctrl.optimizer))\n")
     try
         setup_optimizer!(ctrl)
