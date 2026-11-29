@@ -1,4 +1,5 @@
 include("helper.jl")
+using Random
 
 @testset "BorgMOEA" begin
     @testset "Schaffer1" begin
@@ -93,6 +94,38 @@ include("helper.jl")
             @test BlackBoxOptim.f_calls(resumed) == 0
             @test archive.num_candidates == 2
             @test sort!(fitness.(pareto_frontier(resumed))) == [(0.25, 0.75), (0.75, 0.25)]
+        end
+
+        @testset "Starting point after interrupted initialization" begin
+            Random.seed!(1234)
+            replaced_slot = rand(copy(Random.default_rng()), 1:10)
+            @test replaced_slot < 10
+            individuals = fill(0.5, 2, 11)
+            individuals[:, replaced_slot] .= -1.0
+            objective_calls = 0
+            ctrl = nothing
+            function objective(x)
+                if ctrl !== nothing
+                    objective_calls += 1
+                    objective_calls == 10 && throw(InterruptException())
+                end
+                return (x[1], x[2])
+            end
+            ctrl, _ = restart_test_setup(0; Population = individuals, objective)
+            interrupted = bboptimize(ctrl)
+            @test BlackBoxOptim.isinterrupted(interrupted)
+            @test BlackBoxOptim.f_calls(interrupted) == 9
+            @test best_fitness(interrupted) == (-1.0, -1.0)
+
+            Random.seed!(1234)
+            x0 = [-0.5, -0.5]
+            resumed = bboptimize(ctrl, x0)
+            @test ctrl.optimizer.population[replaced_slot] == x0
+            @test BlackBoxOptim.general_stop_reason(resumed) == "Max number of restarts (0) reached"
+            @test BlackBoxOptim.f_calls(resumed) == 11
+            @test BlackBoxOptim.archive(ctrl.optimizer).num_candidates == 10
+            @test best_candidate(resumed) == x0
+            @test fitness.(pareto_frontier(resumed)) == [(-0.5, -0.5)]
         end
 
         @testset "Mixed-cache epsilon-box tie" begin

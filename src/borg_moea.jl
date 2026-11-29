@@ -117,7 +117,20 @@ end
 
 archive(alg::BorgMOEA) = alg.evaluator.archive
 
-set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
+function set_candidate!(o::BorgMOEA, x0)
+    if o.max_restarts !== nothing && o.n_steps == 0 && o.next_initial_candidate > 1
+        # The starting point can replace a candidate already recorded during initialization.
+        a = archive(o)
+        fresh_archive = EpsBoxArchive(fitness_scheme(a); max_size = capacity(a))
+        return Base.disable_sigint() do
+            candidate = set_candidate!(o.population, x0)
+            o.evaluator.archive = fresh_archive
+            o.next_initial_candidate = 1
+            return candidate
+        end
+    end
+    return set_candidate!(o.population, x0)
+end
 
 # The archive counts a restart as soon as it begins.
 restart_limit_reached(alg::BorgMOEA) =
