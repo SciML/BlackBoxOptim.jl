@@ -69,4 +69,54 @@ end
         @test BlackBoxOptim.iterations(improved) == 7
         @test best_fitness(improved) == 1.0
     end
+
+    @testset "Only valid improvements reset the streak" begin
+        function alternating_fitness(improvement_step)
+            step = -1 # The first call validates the objective during bbsetup.
+            return x -> begin
+                step += 1
+                isodd(step) ? NaN : (step >= improvement_step ? 1.0 : 2.0)
+            end
+        end
+
+        flat = bboptimize(alternating_fitness(100); options..., MaxSteps = 12, MaxStepsWithoutProgress = 3)
+        @test BlackBoxOptim.stop_reason(flat) == "No progress for 3 iterations"
+        @test BlackBoxOptim.iterations(flat) == 5
+        @test best_fitness(flat) == 2.0
+
+        improved = bboptimize(alternating_fitness(4); options..., MaxSteps = 12, MaxStepsWithoutProgress = 3)
+        @test BlackBoxOptim.stop_reason(improved) == "No progress for 3 iterations"
+        @test BlackBoxOptim.iterations(improved) == 7
+        @test best_fitness(improved) == 1.0
+    end
+
+    @testset "Controller construction preserves omitted and explicit limits" begin
+        ctrl = bbsetup(x -> 2.0; options..., MaxSteps = 10_050)
+        for params in (ctrl.parameters, ParamsDictChain(flatten(ctrl.parameters)))
+            run = BlackBoxOptim.OptRunController(BlackBoxOptim.optimizer(ctrl), problem(ctrl), params)
+            @test BlackBoxOptim.run!(run) == "Max number of steps (10050) reached"
+            @test BlackBoxOptim.num_steps(run) == 10_051
+        end
+
+        for limit in (3, 10_000)
+            explicit = bbsetup(x -> 2.0; options..., MaxSteps = 10_050, MaxStepsWithoutProgress = limit)
+            flat_params = flatten(explicit.parameters)
+            for params in (ParamsDictChain(flat_params), chain(flat_params, ParamsDictChain()))
+                rebuilt = BlackBoxOptim.OptController(BlackBoxOptim.optimizer(explicit), problem(explicit), params)
+                res = bboptimize(rebuilt)
+                @test BlackBoxOptim.stop_reason(res) == "No progress for $limit iterations"
+                @test BlackBoxOptim.iterations(res) == limit + 1
+            end
+        end
+    end
+end
+
+@testset "MaxStepsWithoutProgress (epsilon box)" begin
+    ctrl = bbsetup(
+        x -> (2.0, 2.0); NumDimensions = 2, Method = :borg_moea,
+        FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true), MaxSteps = 1, TraceMode = :silent
+    )
+    run = BlackBoxOptim.OptRunController(BlackBoxOptim.optimizer(ctrl), problem(ctrl), ctrl.parameters)
+    @test run.max_steps_without_progress == 10_000
+    @test parameters(bboptimize(ctrl))[:MaxStepsWithoutProgress] == 10_000
 end

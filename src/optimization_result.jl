@@ -35,12 +35,16 @@ mutable struct OptimizationResults
     method_output::MethodOutput   # method-specific output
 
     function OptimizationResults(ctrl, oc)
+        params = oc.parameters
+        if get(params, :MaxStepsWithoutProgress, nothing) !== ctrl.max_steps_without_progress
+            params = chain(params, ParamsDict(:MaxStepsWithoutProgress => ctrl.max_steps_without_progress))
+        end
         return new(
             string(oc.parameters[:Method]),
             stop_reason(ctrl),
             num_steps(ctrl),
             start_time(ctrl), elapsed_time(ctrl),
-            oc.parameters,
+            params,
             num_func_evals(ctrl),
             fitness_scheme(evaluator(ctrl).archive),
             ArchiveOutput(evaluator(ctrl).archive),

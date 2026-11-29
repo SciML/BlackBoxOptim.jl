@@ -80,9 +80,10 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       time), 0 disables the check
     * `:MaxSteps` max iterations gives the least control since different optimizers have 
       different "size" of their "iterations"
-    * `:MaxStepsWithoutProgress` consecutive iterations without strict fitness improvement.
-      For single-objective runs, this is disabled by default and nonpositive values disable
-      the check. Epsilon-box archives default to 10000 and use epsilon progress.
+    * `:MaxStepsWithoutProgress` consecutive optimizer iterations without strict improvement
+      of the best valid fitness for a top-list archive (disabled by default). Epsilon-box
+      archives count candidate submissions without epsilon progress (default 10,000) and
+      stop after the count exceeds the limit. Nonpositive values disable either check.
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -105,11 +106,37 @@ function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimi
             params[key] for key in Symbol[
                     :TraceMode, :SaveTrace, :TraceInterval,
                     :CallbackFunction, :CallbackInterval,
-                    :MaxSteps, :MaxFuncEvals, :MaxNumStepsWithoutFuncEvals, :MaxStepsWithoutProgress, :MaxTime,
-                    :MinDeltaFitnessTolerance, :FitnessTolerance,
+                    :MaxSteps, :MaxFuncEvals, :MaxNumStepsWithoutFuncEvals,
                 ]
         ]...,
+        stagnation_limit(evaluator.archive, params),
+        params[:MaxTime], params[:MinDeltaFitnessTolerance], params[:FitnessTolerance],
         0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, -1.0, "", false
+    )
+end
+
+function stagnation_limit(archive, params)
+    default_limit = archive isa TopListArchive ? 0 : 10_000
+    limit = get(params, :MaxStepsWithoutProgress, default_limit)
+    if default_limit == 0 && limit === 10_000 && params isa ParamsDictChain && has_legacy_stagnation_default(params)
+        return default_limit
+    end
+    return limit
+end
+
+function has_legacy_stagnation_default(params::ParamsDictChain)
+    # Older bbsetup controllers store the numeric default below a chain of user
+    # options. Resume-time overrides can wrap that chain in further layers.
+    length(params.dicts) == 2 || return false
+    overrides, defaults = params.dicts
+    haskey(overrides, :MaxStepsWithoutProgress) && return false
+    if defaults isa ParamsDictChain
+        return has_legacy_stagnation_default(defaults)
+    end
+    overrides isa ParamsDictChain && length(defaults) == length(DefaultParameters) + 1 || return false
+    return all(
+        haskey(defaults, key) && (key === :CallbackFunction || isequal(defaults[key], value))
+            for (key, value) in DefaultParameters
     )
 end
 
@@ -328,7 +355,7 @@ function run!(ctrl::OptRunController)
         setup_optimizer!(ctrl)
 
         archive = ctrl.evaluator.archive
-        track_progress = archive isa TopListArchive && ctrl.max_steps_without_progress > 0
+        best_valid_fitness = archive isa TopListArchive && ctrl.max_steps_without_progress > 0 ? best_fitness(archive) : nothing
         num_steps_without_progress = 0
 
         ctrl.start_time = time()
@@ -340,7 +367,6 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
-            previous_best = track_progress ? best_fitness(archive) : nothing
             nstep_better = step!(ctrl)
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
@@ -352,15 +378,14 @@ function run!(ctrl::OptRunController)
                 ctrl.num_steps_without_fevals = 0
             end
             ctrl.last_num_fevals = num_func_evals(ctrl)
-            if previous_best !== nothing
+            if best_valid_fitness !== nothing
                 current_best = best_fitness(archive)
-                scheme = fitness_scheme(archive)
-                improved = if isnafitness(previous_best, scheme)
-                    !isnafitness(current_best, scheme)
+                if better_archived_fitness(current_best, best_valid_fitness, fitness_scheme(archive))
+                    best_valid_fitness = current_best
+                    num_steps_without_progress = 0
                 else
-                    is_better(current_best, previous_best, scheme)
+                    num_steps_without_progress += 1
                 end
-                num_steps_without_progress = improved ? 0 : num_steps_without_progress + 1
             end
 
             # Callback every now and then (if a callback interval has been set)...
@@ -504,22 +529,6 @@ function init_rng!(parameters::Parameters)
     end
 end
 
-function has_explicit_stagnation_limit(params::ParamsDictChain)
-    # bbsetup places the shared defaults last, and resumed runs can nest that chain.
-    # Deserialization copies the defaults, so recognize that layer by its keys.
-    for (i, layer) in pairs(params.dicts)
-        if i == lastindex(params.dicts)
-            if layer isa ParamsDictChain
-                return has_explicit_stagnation_limit(layer)
-            elseif keys(layer) == keys(DefaultParameters)
-                return false
-            end
-        end
-        haskey(layer, :MaxStepsWithoutProgress) && return true
-    end
-    return false
-end
-
 """
     run!(oc::OptController)
 
@@ -533,11 +542,6 @@ function run!(oc::OptController)
     else
         # No previous run controller so create a new one from optimizer and problem.
         OptRunController(oc.optimizer, oc.problem, oc.parameters)
-    end
-    if ctrl.evaluator.archive isa TopListArchive && ctrl.max_steps_without_progress > 0 &&
-            !has_explicit_stagnation_limit(oc.parameters)
-        ctrl.max_steps_without_progress = 0
-        oc.parameters = chain(oc.parameters, ParamsDict(:MaxStepsWithoutProgress => 0))
     end
     push!(oc.runcontrollers, ctrl)
 

@@ -78,6 +78,18 @@ include("helper.jl")
         @test last_top_fitness(a) == 0.5
     end
 
+    @testset "Valid scores displace missing fitness" begin
+        for (scheme, expected) in ((MinimizingFitnessScheme, 1.0), (MaximizingFitnessScheme, 3.0))
+            a = TopListArchive(scheme, 1, 2)
+            for (i, score) in enumerate((NaN, NaN, 2.0, NaN, 1.0, 3.0, NaN))
+                BlackBoxOptim.add_candidate!(a, score, [Float64(i)])
+            end
+            @test best_fitness(a) == expected
+            @test last_top_fitness(a) == 2.0
+            @test delta_fitness(a) == 1.0
+        end
+    end
+
     @testset "magnitude_class for positive fitness values" begin
 
         @test BlackBoxOptim.magnitude_class(1.0) == (1.0, 0.0)

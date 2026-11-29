@@ -143,6 +143,12 @@ function check_stop_condition(a::TopListArchive, p::OptimizationProblem, ctrl)
     return "" # no conditions met
 end
 
+# Missing fitness sorts after valid scores for both minimization and maximization.
+function better_archived_fitness(candidate, incumbent, scheme)
+    return !isnafitness(candidate, scheme) &&
+        (isnafitness(incumbent, scheme) || is_better(candidate, incumbent, scheme))
+end
+
 """
     add_candidate!(a::TopListArchive, fitness::F, candidate[, tag=0][, num_fevals=-1])
 
@@ -157,19 +163,19 @@ function add_candidate!(
         num_fevals = a.num_fitnesses
     end
 
-    if isempty(a.fitness_history) || is_better(fitness, best_fitness(a), fitness_scheme(a))
+    fs = fitness_scheme(a)
+    if better_archived_fitness(fitness, best_fitness(a), fs)
         # Save fitness history so we can reconstruct the most important events later.
         push!(a.fitness_history, TopListFitness{F}(fitness, fitness_improvement_ratio(a, fitness), num_fevals, time()))
     end
 
     return if length(a) < capacity(a) ||
-            !isempty(a.candidates) && is_better(fitness, last_top_fitness(a), fitness_scheme(a))
+            !isempty(a.candidates) && better_archived_fitness(fitness, last_top_fitness(a), fs)
         new_cand = TopListIndividual(copy(candidate), fitness, tag)
-        fs = fitness_scheme(a)
         ix = searchsortedfirst(
             a.candidates, new_cand,
             # FIXME use lt=fitness_scheme(a) when v0.5 #14919 would be fixed
-            by = BlackBoxOptim.fitness, lt = (x, y) -> is_better(x, y, fs)
+            by = BlackBoxOptim.fitness, lt = (x, y) -> better_archived_fitness(x, y, fs)
         )
         if ix > length(a) || a.candidates[ix] != new_cand
             insert!(a.candidates, ix, new_cand)
