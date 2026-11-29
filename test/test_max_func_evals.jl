@@ -35,3 +35,38 @@ include("helper.jl")
     @test MFE <= c.count <= (MFE + 20) # Must be at least 10 but can be somewhat higher since might be several evaluations per step of the optimizer
 
 end
+
+@testset "MaxStepsWithoutProgress (single objective)" begin
+    function improve_at_step(step)
+        # bbsetup calls the objective once before the first optimization step.
+        calls = 0
+        return x -> begin
+            calls += 1
+            calls >= step + 1 ? 1.0 : 2.0
+        end
+    end
+
+    options = (; NumDimensions = 2, Method = :random_search, TraceMode = :silent)
+    @testset "Omitted limit permits a late improvement" begin
+        res = bboptimize(improve_at_step(10_003); options..., MaxFuncEvals = 10_500)
+        @test best_fitness(res) == 1.0
+        @test BlackBoxOptim.stop_reason(res) == "Max number of function evaluations (10500) reached"
+    end
+
+    @testset "Three consecutive stagnant steps" begin
+        stop_reason = "No progress for 3 iterations"
+        ctrl = bbsetup(x -> 2.0; options..., MaxSteps = 20, MaxStepsWithoutProgress = 3)
+        flat = bboptimize(ctrl)
+        @test BlackBoxOptim.stop_reason(flat) == stop_reason
+        @test BlackBoxOptim.iterations(flat) == 4
+
+        resumed = bboptimize(ctrl)
+        @test BlackBoxOptim.stop_reason(resumed) == stop_reason
+        @test BlackBoxOptim.iterations(resumed) == 3
+
+        improved = bboptimize(improve_at_step(4); options..., MaxSteps = 20, MaxStepsWithoutProgress = 3)
+        @test BlackBoxOptim.stop_reason(improved) == stop_reason
+        @test BlackBoxOptim.iterations(improved) == 7
+        @test best_fitness(improved) == 1.0
+    end
+end

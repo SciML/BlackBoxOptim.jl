@@ -80,7 +80,9 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       time), 0 disables the check
     * `:MaxSteps` max iterations gives the least control since different optimizers have 
       different "size" of their "iterations"
-    * `:MaxStepsWithoutProgress` max iterations without fitness improvement
+    * `:MaxStepsWithoutProgress` consecutive iterations without strict fitness improvement.
+      For single-objective runs, this is disabled by default and nonpositive values disable
+      the check. Epsilon-box archives default to 10000 and use epsilon progress.
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -226,9 +228,8 @@ function check_stop_condition(ctrl::OptRunController, num_steps_without_progress
         return "Max number of steps ($(ctrl.max_steps)) reached"
     end
 
-    if ctrl.max_steps_without_progress > 0 &&
-            num_steps_without_progress > ctrl.max_steps_without_progress
-        return "No progress for more than $(ctrl.max_steps_without_progress) iterations"
+    if 0 < ctrl.max_steps_without_progress <= num_steps_without_progress
+        return "No progress for $(num_steps_without_progress) iterations"
     end
 
     return check_stop_condition(ctrl.evaluator, ctrl)
@@ -503,6 +504,22 @@ function init_rng!(parameters::Parameters)
     end
 end
 
+function has_explicit_stagnation_limit(params::ParamsDictChain)
+    # bbsetup places the shared defaults last, and resumed runs can nest that chain.
+    # Deserialization copies the defaults, so recognize that layer by its keys.
+    for (i, layer) in pairs(params.dicts)
+        if i == lastindex(params.dicts)
+            if layer isa ParamsDictChain
+                return has_explicit_stagnation_limit(layer)
+            elseif keys(layer) == keys(DefaultParameters)
+                return false
+            end
+        end
+        haskey(layer, :MaxStepsWithoutProgress) && return true
+    end
+    return false
+end
+
 """
     run!(oc::OptController)
 
@@ -516,6 +533,11 @@ function run!(oc::OptController)
     else
         # No previous run controller so create a new one from optimizer and problem.
         OptRunController(oc.optimizer, oc.problem, oc.parameters)
+    end
+    if ctrl.evaluator.archive isa TopListArchive && ctrl.max_steps_without_progress > 0 &&
+            !has_explicit_stagnation_limit(oc.parameters)
+        ctrl.max_steps_without_progress = 0
+        oc.parameters = chain(oc.parameters, ParamsDict(:MaxStepsWithoutProgress => 0))
     end
     push!(oc.runcontrollers, ctrl)
 
