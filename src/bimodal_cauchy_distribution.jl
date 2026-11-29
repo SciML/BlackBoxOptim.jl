@@ -1,5 +1,3 @@
-using Distributions
-
 # FIXME implement actual distribution using Distributions.MixtureModel
 """
 A mixture of 2 Cauchy distributions.
@@ -15,13 +13,17 @@ struct BimodalCauchy
     clampBelow0::Bool
     clampAbove1::Bool
 
-    BimodalCauchy(location1, scale1, location2, scale2;
-                  mix_prob::Number=0.5, clampBelow0::Bool=true, clampAbove1::Bool=true) =
-        new(Cauchy(location1, scale1), Cauchy(location2, scale2),
-            mix_prob, clampBelow0, clampAbove1)
+    BimodalCauchy(
+        location1, scale1, location2, scale2;
+        mix_prob::Number = 0.5, clampBelow0::Bool = true, clampAbove1::Bool = true
+    ) =
+        new(
+        Cauchy(location1, scale1), Cauchy(location2, scale2),
+        mix_prob, clampBelow0, clampAbove1
+    )
 end
 
-function Random.rand(distr::BimodalCauchy)
+function Base.rand(distr::BimodalCauchy)
     while true
         value = rand() < distr.mix_prob ? rand(distr.a) : rand(distr.b)
         if value >= 1.0
@@ -32,6 +34,7 @@ function Random.rand(distr::BimodalCauchy)
             return value
         end
     end
+    return
 end
 
 function Random.rand!(distr::BimodalCauchy, A::AbstractArray)
