@@ -367,3 +367,12 @@ hat_compare(
     v::IndexedTupleFitness{N, F}
 ) where {FS <: EpsBoxDominanceFitnessScheme, N, F} =
     hat_compare(u, v, hc.fs)[1]
+
+function (hc::HatCompare{<:EpsBoxDominanceFitnessScheme{N, F, MIN}})(
+        u::NTuple{N, F}, v::NTuple{N, F}
+    ) where {N, F, MIN}
+    # Epsilon-box comparisons only use the indices and distances.
+    iu = IndexedTupleFitness(u, zero(F), hc.fs.ϵ, Val{MIN})
+    iv = IndexedTupleFitness(v, zero(F), hc.fs.ϵ, Val{MIN})
+    return first(hat_compare_ϵ_box(iu, iv, MIN))
+end

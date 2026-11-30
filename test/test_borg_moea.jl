@@ -256,6 +256,13 @@ using Random
             @test BlackBoxOptim.f_calls(res) == 1
         end
 
+        @testset "Invalid restart caps" begin
+            expected = ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as Int")
+            for cap in (-1, 1.5, big(typemax(Int)) + 1)
+                @test_throws expected restart_test_setup(cap)
+            end
+        end
+
         @testset "Serial evaluator required" begin
             expected = ArgumentError("MaxRestarts requires serial evaluation (set NThreads=0 and leave Workers empty)")
             for cap in (0, 3), evaluator_options in ((; NThreads = 1), (; Workers = [1]))
@@ -326,6 +333,35 @@ using Random
             @test ctrl.optimizer.n_restarts == BlackBoxOptim.archive(ctrl.optimizer).n_restarts == 1
             @test BlackBoxOptim.f_calls(res) == length(evaluation_restart_steps) == 9
             @test best_fitness(res) == (0.0, 0.0)
+        end
+
+        @testset "Positive cap with raw tuple cache" begin
+            for (name, restart_period, expected_evaluations) in (
+                    ("Restart delegates", 1, 9),
+                    ("Recombination parent before restart", 2, 10),
+                )
+                @testset "$name" begin
+                    initial = zeros(2, 11)
+                    first_point = [-0.5, -0.5]
+                    initial[:, 1] = first_point
+                    supplied = FitPopulation(initial, (NaN, NaN), fill((0.0, 0.0), 11); ntransient = 1)
+                    ctrl, calls = restart_test_setup(1; Population = supplied, RestartCheckPeriod = restart_period, τ = 0.2)
+                    alg = ctrl.optimizer
+                    # Force the one-child differential evolution crossover for a fixed evaluation count.
+                    weights = zeros(length(alg.recombinate))
+                    weights[1] = 1.0
+                    alg.recombinate_distr = BlackBoxOptim.Categorical(weights)
+
+                    result = bboptimize(ctrl)
+                    @test BlackBoxOptim.general_stop_reason(result) == "Max number of restarts (1) reached"
+                    @test BlackBoxOptim.iterations(result) == restart_period
+                    @test BlackBoxOptim.f_calls(result) == length(calls) == expected_evaluations
+                    @test [(params(point), fitness(point)) for point in pareto_frontier(result)] ==
+                        [(first_point, (0.0, 0.0))]
+                    @test supplied[1] == first_point
+                    @test all(==((0.0, 0.0)), supplied.fitness[1:10])
+                end
+            end
         end
 
         @testset "Cumulative restart cap and final refill" begin

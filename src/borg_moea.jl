@@ -181,6 +181,14 @@ function step!(alg::BorgMOEA)
     return alg
 end
 
+# Keep archived fitness in the representation used by the population.
+copy_archive_member!(pop::FitPopulation{F}, ix, member::FrontierIndividual{F}) where {F} =
+    (pop[ix] = member)
+
+function copy_archive_member!(pop::FitPopulation{F}, ix, member::FrontierIndividual) where {F}
+    return pop[ix] = Candidate(params(member), ix, convert(F, fitness(member)))
+end
+
 # "kernel function" of step() that would specialize to given xover operator type
 function recombine_individuals!(alg::BorgMOEA, recomb_op_ix::Int, recomb_op::CrossoverOperator)
     # select parents for recombination
@@ -191,9 +199,9 @@ function recombine_individuals!(alg::BorgMOEA, recomb_op_ix::Int, recomb_op::Cro
         isempty(archive(alg)) ? n_parents : n_parents - 1
     )
     if !isempty(archive(alg))
-        # get one parent from the archive and copy it to the fitrst transient member
+        # get one parent from the archive and copy it to the first transient member
         arch_ix = transient_range(alg.population)[1]
-        alg.population[arch_ix] = rand_front_elem(archive(alg))
+        copy_archive_member!(alg.population, arch_ix, rand_front_elem(archive(alg)))
         push!(parent_indices, arch_ix)
     end
     # Crossover parents and target
@@ -263,7 +271,7 @@ function process_candidate!(alg::BorgMOEA, candi::Candidate)
             alg.rand_check_order[j] = alg.rand_check_order[i]
             alg.rand_check_order[i] = ix
         end
-        cur_comp = hat_comp(ifitness, fitness(alg.population, ix))[1]
+        cur_comp = hat_comp(ifitness, fitness(alg.population, ix))
         if cur_comp > 0 # new candidate does not dominate
             comp = cur_comp
             break
@@ -448,7 +456,7 @@ function restart!(alg::BorgMOEA)
     for (candi_ix, candi) in enumerate(pareto_frontier(archive(alg)))
         delegate_pos > length(delegate_ixs) && break
         @inbounds if delegate_ixs[delegate_pos] == candi_ix
-            pop[delegate_pos] = candi
+            copy_archive_member!(pop, delegate_pos, candi)
             delegate_pos += 1 # move to the next delegate
         end
     end
