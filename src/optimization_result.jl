@@ -30,6 +30,7 @@ mutable struct OptimizationResults
     elapsed_time::Float64         # time (seconds) optimization finished
     parameters::Parameters        # all user-specified parameters to bboptimize()
     f_calls::Int                  # total number of fitness function evaluations
+    num_dims::Int
     fit_scheme::FitnessScheme     # fitness scheme used by the archive
     archive_output::ArchiveOutput # archive-specific output
     method_output::MethodOutput   # method-specific output
@@ -42,6 +43,7 @@ mutable struct OptimizationResults
             start_time(ctrl), elapsed_time(ctrl),
             oc.parameters,
             num_func_evals(ctrl),
+            numdims(problem(ctrl)),
             fitness_scheme(evaluator(ctrl).archive),
             ArchiveOutput(evaluator(ctrl).archive),
             MethodOutput(ctrl.optimizer)
@@ -65,8 +67,7 @@ f_calls(or::OptimizationResults) = or.f_calls
 fitness_scheme(or::OptimizationResults) = or.fit_scheme
 best_candidate(or::OptimizationResults) = or.archive_output.best_candidate
 best_fitness(or::OptimizationResults) = or.archive_output.best_fitness
-# FIXME doesn't work if there's no best candidate
-numdims(or::OptimizationResults) = length(best_candidate(or))
+numdims(or::OptimizationResults) = or.num_dims
 
 function general_stop_reason(or::OptimizationResults)
     detailed_reason = stop_reason(or)

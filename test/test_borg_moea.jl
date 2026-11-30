@@ -1,6 +1,48 @@
 include("helper.jl")
 using Random
 
+struct BorgTestPopulation{F} <: BlackBoxOptim.PopulationWithFitness{F}
+    storage::FitPopulation{F}
+    archive_slots::Vector{Int}
+    resized_to::Vector{Int}
+    return_self_on_resize::Bool
+end
+
+function Base.getproperty(pop::BorgTestPopulation, property::Symbol)
+    if property === :fitness || property === :nafitness
+        return getproperty(pop.storage, property)
+    end
+    return getfield(pop, property)
+end
+
+BlackBoxOptim.popsize(pop::BorgTestPopulation) = BlackBoxOptim.popsize(pop.storage)
+BlackBoxOptim.numdims(pop::BorgTestPopulation) = BlackBoxOptim.numdims(pop.storage)
+BlackBoxOptim.transient_range(pop::BorgTestPopulation) = BlackBoxOptim.transient_range(pop.storage)
+BlackBoxOptim.fitness(pop::BorgTestPopulation, ix::Int) = BlackBoxOptim.fitness(pop.storage, ix)
+BlackBoxOptim.viewer(pop::BorgTestPopulation, ix) = BlackBoxOptim.viewer(pop.storage, ix)
+Base.getindex(pop::BorgTestPopulation, row, col) = pop.storage[row, col]
+
+function Base.setindex!(pop::BorgTestPopulation, member::BlackBoxOptim.FrontierIndividual, ix::Int)
+    push!(pop.archive_slots, ix)
+    pop.storage[ix] = member
+    return pop
+end
+
+function Base.resize!(pop::BorgTestPopulation, size::Integer)
+    push!(pop.resized_to, size)
+    resize!(pop.storage, size)
+    return pop.return_self_on_resize ? pop : nothing
+end
+
+BlackBoxOptim.acquire_candi(pop::BorgTestPopulation, ix::Int) = BlackBoxOptim.acquire_candi(pop.storage, ix)
+BlackBoxOptim.acquire_candis(pop::BorgTestPopulation, count::Int) = BlackBoxOptim.acquire_candis(pop.storage, count)
+BlackBoxOptim.reset_fitness!(candi::BlackBoxOptim.Candidate, pop::BorgTestPopulation) =
+    BlackBoxOptim.reset_fitness!(candi, pop.storage)
+BlackBoxOptim.accept_candi!(pop::BorgTestPopulation, candi::BlackBoxOptim.Candidate) =
+    BlackBoxOptim.accept_candi!(pop.storage, candi)
+BlackBoxOptim.release_candi(pop::BorgTestPopulation, candi::BlackBoxOptim.Candidate) =
+    BlackBoxOptim.release_candi(pop.storage, candi)
+
 @testset "BorgMOEA" begin
     @testset "Schaffer1" begin
         res = bboptimize(
@@ -43,6 +85,42 @@ using Random
             BlackBoxOptim.CEC09_Unconstrained_Set[8].opt_value, pareto_frontier(res),
             fitness_scheme(res), Val{length(best_candidate(res))}
         ) < 0.13
+    end
+
+    @testset "Uncapped Borg with a custom population" begin
+        for (name, restart_period, return_self, expected_resizes, expected_evaluations) in (
+                ("Recombination", 1000, true, Int[], 12),
+                ("Restart", 1, true, [12, 12], 34),
+                ("Restart with resize! returning nothing", 1, false, [12, 12], 34),
+            )
+            @testset "$name" begin
+                initial = zeros(2, 11)
+                initial[:, 1] .= -0.5
+                scheme = EpsBoxDominanceFitnessScheme{2}(0.1)
+                storage = FitPopulation(scheme, initial; ntransient = 1)
+                pop = BorgTestPopulation(storage, Int[], Int[], return_self)
+                ctrl = bbsetup(
+                    _ -> (0.0, 0.0); Method = :borg_moea, Population = pop, PopulationSize = 12,
+                    FitnessScheme = ParetoFitnessScheme{2}(), SearchRange = (-1.0, 1.0), NumDimensions = 2,
+                    MaxSteps = 1, RestartCheckPeriod = restart_period, MaxStepsWithoutEpsProgress = 0,
+                    TraceMode = :silent
+                )
+                alg = ctrl.optimizer
+                # Use the one-child differential evolution crossover for a fixed evaluation count.
+                weights = zeros(length(alg.recombinate))
+                weights[1] = 1.0
+                alg.recombinate_distr = BlackBoxOptim.Categorical(weights)
+                result = bboptimize(ctrl)
+
+                @test alg.population === pop
+                @test pop.resized_to == expected_resizes
+                parent_slot = first(BlackBoxOptim.transient_range(pop))
+                @test pop.archive_slots == (isempty(expected_resizes) ? fill(parent_slot, 2) : [1, parent_slot, 1, parent_slot])
+                @test BlackBoxOptim.f_calls(result) == expected_evaluations
+                @test [(params(point), fitness(point)) for point in pareto_frontier(result)] ==
+                    [([-0.5, -0.5], (0.0, 0.0))]
+            end
+        end
     end
 
     @testset "MaxRestarts option" begin
@@ -171,6 +249,7 @@ using Random
             @test BlackBoxOptim.f_calls(interrupted) == 0
             @test isnothing(best_candidate(interrupted))
             @test isempty(pareto_frontier(interrupted))
+            @test numdims(interrupted) == 2
             resumed = bboptimize(ctrl)
             @test BlackBoxOptim.f_calls(resumed) == 10
             @test fitness.(pareto_frontier(resumed)) == [(1.0, 1.0)]

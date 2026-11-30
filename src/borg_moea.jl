@@ -181,12 +181,12 @@ function step!(alg::BorgMOEA)
     return alg
 end
 
-# Keep archived fitness in the representation used by the population.
-copy_archive_member!(pop::FitPopulation{F}, ix, member::FrontierIndividual{F}) where {F} =
-    (pop[ix] = member)
+copy_archive_member!(pop, ix, member) = (pop[ix] = member)
 
-function copy_archive_member!(pop::FitPopulation{F}, ix, member::FrontierIndividual) where {F}
-    return pop[ix] = Candidate(params(member), ix, convert(F, fitness(member)))
+function copy_archive_member!(
+        pop::FitPopulation{NTuple{N, F}}, ix, member::EpsBoxFrontierIndividual{N, F}
+    ) where {N, F}
+    return pop[ix] = Candidate(params(member), ix, convert(NTuple{N, F}, fitness(member)))
 end
 
 # "kernel function" of step() that would specialize to given xover operator type
@@ -443,6 +443,7 @@ function restart!(alg::BorgMOEA)
     live = alg.population
     pop = if alg.max_restarts === nothing
         resize!(live, new_popsize)
+        live
     else
         FitPopulation(
             similar(live.individuals, numdims(live), new_popsize + live.ntransient),
