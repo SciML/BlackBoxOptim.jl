@@ -140,13 +140,11 @@ In addition to the `Method` parameter, there are many other parameters you can c
 * `MaxTime`: For how long can the optimization run? Defaults to `false` which means that number of iterations is the given budget, rather than time.
 * `MaxFuncEvals`: How many evaluations that are allowed of the function being optimized.
 * `MaxRestarts` (`:borg_moea` only) caps the total number of Borg restarts across all runs of a controller.
-  The default `nothing` leaves restarts uncapped. Finite caps require serial evaluation. Use `NThreads=0` and leave `Workers` empty.
-  Set the cap to `0` to return the initial population's ε-box frontier under the configured `ϵ`, reusing cached fitness values when available.
-  A positive integer allows that many restarts, including evaluations used to refill the population on the final restart.
-  Borg then stops before the next recombination. An interruption during a refill consumes that restart and keeps the
-  previous population. Interrupted refill evaluations are not resumed. Once the cap is reached, subsequent calls
-  return results from the existing archive with zero additional steps or objective evaluations. Set the cap when creating the
-  controller with `bbsetup` or when calling `bboptimize` on a new problem.
+  The default `nothing` leaves restarts uncapped. Set a finite cap at setup with serial evaluation (`NThreads=0` and no `Workers`).
+  A cap of `0` returns the initial population's ε-box frontier under the configured `ϵ`, reusing cached fitness.
+  A positive cap lets the final restart finish its refill and stops before the next recombination.
+  An interrupted refill uses up its restart and its evaluations are not resumed.
+  Once the cap is reached, calling `bboptimize(controller)` again adds zero steps, objective evaluations, or restarts.
 * `TraceMode`: How optimization progress should be displayed (`:silent`, `:compact`, `:verbose`). Defaults to `:compact` that outputs current number of fitness evaluations and best value each `TraceInterval` seconds.
 * `PopulationSize`: How large is the initial population for population-based optimizers? Defaults to `50`.
 * `TargetFitness`. Allows to specify the value of the best fitness for a given problem. The algorithm stops as soon as the distance between the current `best_fitness()` and `TargetFitness` is less than `FitnessTolerance`.

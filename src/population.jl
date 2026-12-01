@@ -124,16 +124,10 @@ function Base.setindex!(pop::FitPopulation, indi::Individual, indi_ix::Integer)
     return pop
 end
 
-function replace_random_candidate!(pop::FitPopulation, x0)
+function set_candidate!(pop::FitPopulation, x0)
     @assert numdims(pop) == length(x0)
     idx = rand(1:popsize(pop))
-    pop[idx] = x0
-    return idx
-end
-
-function set_candidate!(pop::FitPopulation, x0)
-    replace_random_candidate!(pop, x0)
-    return x0
+    return pop[idx] = x0
 end
 
 function set_candidates!(pop::FitPopulation, x0::Vector)
