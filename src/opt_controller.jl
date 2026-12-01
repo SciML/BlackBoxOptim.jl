@@ -147,6 +147,16 @@ function legacy_stagnation_default(params)
     return all(key === :_ArchiveStagnationDefaults || haskey(source, key) for key in keys(DefaultParameters))
 end
 
+function flatten(params::ParamsDictChain)
+    flat = convert(ParamsDict, params)
+    supplied = supplied_stagnation_limit(params)
+    # A default marker from a different layer can change the interpretation once merged.
+    if supplied !== supplied_stagnation_limit(flat)
+        flat[:_ArchiveStagnationDefaults] = isnothing(supplied) ? flat[:MaxStepsWithoutProgress] : true
+    end
+    return flat
+end
+
 # stepping optimizer has it's own evaluator, get a reference
 OptRunController(optimizer::SteppingOptimizer, problem::OptimizationProblem, params) =
     OptRunController(optimizer, evaluator(optimizer), params)

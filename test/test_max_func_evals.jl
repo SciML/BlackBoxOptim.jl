@@ -158,8 +158,10 @@ end
 
         # A separate options layer explicitly supplies the same number as the saved default.
         overridden = chain(parameters(initial), Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000))
-        limited_again = bboptimize(improve_at_step(10_003), overridden; scalar..., MaxSteps = 10_050)
-        @test BlackBoxOptim.iterations(limited_again) == 10_001
+        for saved in (overridden, flatten(overridden))
+            limited_again = bboptimize(improve_at_step(10_003), saved; scalar..., MaxSteps = 10_050)
+            @test BlackBoxOptim.iterations(limited_again) == 10_001
+        end
     end
 
     @testset "Worker observes improvement inside a population" begin
