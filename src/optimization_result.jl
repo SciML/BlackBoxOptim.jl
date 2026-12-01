@@ -35,12 +35,25 @@ mutable struct OptimizationResults
     method_output::MethodOutput   # method-specific output
 
     function OptimizationResults(ctrl, oc)
+        params = oc.parameters
+        if haskey(params, :_StagnationIncumbent)
+            params = flatten(params)
+            delete!(params, :_StagnationIncumbent)
+        end
+        supplied = supplied_stagnation_limit(params)
+        if supplied !== ctrl.max_steps_without_progress
+            budget = ParamsDict(:MaxStepsWithoutProgress => ctrl.max_steps_without_progress)
+            if isnothing(supplied)
+                budget[:_ArchiveStagnationDefaults] = ctrl.max_steps_without_progress
+            end
+            params = chain(params, budget)
+        end
         return new(
             string(oc.parameters[:Method]),
             stop_reason(ctrl),
             num_steps(ctrl),
             start_time(ctrl), elapsed_time(ctrl),
-            oc.parameters,
+            params,
             num_func_evals(ctrl),
             fitness_scheme(evaluator(ctrl).archive),
             ArchiveOutput(evaluator(ctrl).archive),

@@ -80,7 +80,15 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       time), 0 disables the check
     * `:MaxSteps` max iterations gives the least control since different optimizers have 
       different "size" of their "iterations"
-    * `:MaxStepsWithoutProgress` max iterations without fitness improvement
+    * `:MaxStepsWithoutProgress` consecutive optimizer iterations without strict improvement
+      of the best valid fitness for a top-list archive (disabled by default). Epsilon-box
+      archives count candidate submissions without epsilon progress (default 10,000) and
+      stop after the count exceeds the limit. Nonpositive values disable either check.
+      Reusing result parameters applies the destination archive's default when the limit
+      was omitted. An explicit limit carries over to the new run.
+      A value of 10,000 in a complete saved parameter dictionary without provenance is
+      treated as the old default and disables scalar stopping. To opt in at 10,000 when
+      reusing such a dictionary, pass `MaxStepsWithoutProgress = 10_000` as a keyword.
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -103,12 +111,40 @@ function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimi
             params[key] for key in Symbol[
                     :TraceMode, :SaveTrace, :TraceInterval,
                     :CallbackFunction, :CallbackInterval,
-                    :MaxSteps, :MaxFuncEvals, :MaxNumStepsWithoutFuncEvals, :MaxStepsWithoutProgress, :MaxTime,
-                    :MinDeltaFitnessTolerance, :FitnessTolerance,
+                    :MaxSteps, :MaxFuncEvals, :MaxNumStepsWithoutFuncEvals,
                 ]
         ]...,
+        stagnation_limit(evaluator.archive, params),
+        params[:MaxTime], params[:MinDeltaFitnessTolerance], params[:FitnessTolerance],
         0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, -1.0, "", false
     )
+end
+
+function stagnation_limit(archive, params)
+    return something(supplied_stagnation_limit(params), archive isa TopListArchive ? 0 : 10_000)
+end
+
+function supplied_stagnation_limit(params)
+    limit = get(params, :MaxStepsWithoutProgress, nothing)
+    isnothing(limit) && return nothing
+    # Only the layer recording the effective default marks it as inherited.
+    # A higher-priority option can explicitly supply even the same number.
+    source = stagnation_limit_source(params)
+    recorded_default = get(source, :_ArchiveStagnationDefaults, nothing)
+    recorded_default isa Int && recorded_default === limit && return nothing
+    return legacy_stagnation_default(source) ? nothing : limit
+end
+
+stagnation_limit_source(params) = params
+function stagnation_limit_source(params::ParamsDictChain)
+    return stagnation_limit_source(first(layer for layer in params.dicts if haskey(layer, :MaxStepsWithoutProgress)))
+end
+
+function legacy_stagnation_default(source)
+    get(source, :MaxStepsWithoutProgress, nothing) === 10_000 || return false
+    provenance = get(source, :_ArchiveStagnationDefaults, nothing)
+    provenance !== nothing && return provenance === false
+    return all(key === :_ArchiveStagnationDefaults || haskey(source, key) for key in keys(DefaultParameters))
 end
 
 # stepping optimizer has it's own evaluator, get a reference
@@ -205,7 +241,7 @@ function elapsed_time(ctrl::OptRunController)
     return isrunning(ctrl) ? time() - ctrl.start_time : ctrl.stop_time - ctrl.start_time
 end
 
-function check_stop_condition(ctrl::OptRunController)
+function check_stop_condition(ctrl::OptRunController, num_steps_without_progress::Int = 0)
     if ctrl.shutdown
         return "Run explicitly stopped via shutdown method"
     end
@@ -226,9 +262,11 @@ function check_stop_condition(ctrl::OptRunController)
         return "Max number of steps ($(ctrl.max_steps)) reached"
     end
 
-    return check_stop_condition(ctrl.evaluator, ctrl)
+    if 0 < ctrl.max_steps_without_progress <= num_steps_without_progress
+        return "No progress for $(num_steps_without_progress) iterations"
+    end
 
-    return "" # empty string, no termination
+    return check_stop_condition(ctrl.evaluator, ctrl)
 end
 
 @inline function callback(ctrl::OptRunController)
@@ -313,15 +351,41 @@ function shutdown_optimizer!(ctrl::OptRunController{<:AskTellOptimizer})
     return shutdown!(ctrl)
 end
 
+function stagnation_tracker(ctrl::OptRunController, saved = nothing)
+    archive = ctrl.evaluator.archive
+    archive isa TopListArchive && ctrl.max_steps_without_progress > 0 || return nothing
+    missing_fitness = nafitness(fitness_scheme(archive))
+    best = saved isa Ref{typeof(missing_fitness)} ? saved : Ref(missing_fitness)
+    tracker = StagnationTracker(archive, best)
+    for entry in Iterators.flatten((archive.fitness_history, archive.candidates))
+        observe_fitness!(tracker, fitness(entry))
+    end
+    return tracker
+end
+
 """
     run!(ctrl::OptRunController)
 
 Run optimization until one of the stopping conditions are satisfied.
 """
-function run!(ctrl::OptRunController)
+function run!(ctrl::OptRunController, tracker = stagnation_tracker(ctrl))
+    tracker === nothing && return run_steps!(ctrl, nothing)
+    Threads.atomic_add!(ACTIVE_STAGNATION_TRACKERS, 1)
+    try
+        return task_local_storage(STAGNATION_TRACKER_KEY, tracker) do
+            run_steps!(ctrl, tracker)
+        end
+    finally
+        Threads.atomic_sub!(ACTIVE_STAGNATION_TRACKERS, 1)
+    end
+end
+
+function run_steps!(ctrl::OptRunController, tracker)
     trace(ctrl, "Starting optimization with optimizer $(name(ctrl.optimizer))\n")
     try
         setup_optimizer!(ctrl)
+
+        num_steps_without_progress = 0
 
         ctrl.start_time = time()
         ctrl.num_steps = 0
@@ -332,7 +396,11 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
+            previous_best = tracker === nothing ? nothing : tracker.best[]
             nstep_better = step!(ctrl)
+            if tracker !== nothing
+                num_steps_without_progress = isequal(previous_best, tracker.best[]) ? num_steps_without_progress + 1 : 0
+            end
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
             ctrl.num_steps += 1
@@ -355,7 +423,7 @@ function run!(ctrl::OptRunController)
             end
 
             # Check if we have a reason to stop on next loop
-            ctrl.stop_reason = check_stop_condition(ctrl)
+            ctrl.stop_reason = check_stop_condition(ctrl, num_steps_without_progress)
         end
         ctrl.stop_time = time()
     finally
@@ -507,7 +575,13 @@ function run!(oc::OptController)
     end
 
     try
-        run!(ctrl)
+        saved = numruns(oc) > 1 ? get(oc.parameters, :_StagnationIncumbent, nothing) : nothing
+        tracker = stagnation_tracker(ctrl, saved)
+        if tracker !== nothing && tracker.best !== saved
+            # Keep the observed score with the controller using its existing serialized layout.
+            oc.parameters = chain(oc.parameters, ParamsDict(:_StagnationIncumbent => tracker.best))
+        end
+        run!(ctrl, tracker)
         if ctrl.trace_mode != :silent
             show_report(ctrl)
         end
