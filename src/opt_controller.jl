@@ -129,9 +129,10 @@ function supplied_stagnation_limit(params)
     isnothing(limit) && return nothing
     # Only the layer recording the effective default marks it as inherited.
     # A higher-priority option can explicitly supply even the same number.
-    recorded_default = get(stagnation_limit_source(params), :_ArchiveStagnationDefaults, nothing)
+    source = stagnation_limit_source(params)
+    recorded_default = get(source, :_ArchiveStagnationDefaults, nothing)
     recorded_default isa Int && recorded_default === limit && return nothing
-    return legacy_stagnation_default(params) ? nothing : limit
+    return legacy_stagnation_default(source) ? nothing : limit
 end
 
 stagnation_limit_source(params) = params
@@ -139,22 +140,11 @@ function stagnation_limit_source(params::ParamsDictChain)
     return stagnation_limit_source(first(layer for layer in params.dicts if haskey(layer, :MaxStepsWithoutProgress)))
 end
 
-function legacy_stagnation_default(params)
-    get(params, :MaxStepsWithoutProgress, nothing) === 10_000 || return false
-    provenance = get(params, :_ArchiveStagnationDefaults, nothing)
+function legacy_stagnation_default(source)
+    get(source, :MaxStepsWithoutProgress, nothing) === 10_000 || return false
+    provenance = get(source, :_ArchiveStagnationDefaults, nothing)
     provenance !== nothing && return provenance === false
-    source = stagnation_limit_source(params)
     return all(key === :_ArchiveStagnationDefaults || haskey(source, key) for key in keys(DefaultParameters))
-end
-
-function flatten(params::ParamsDictChain)
-    flat = convert(ParamsDict, params)
-    supplied = supplied_stagnation_limit(params)
-    # A default marker from a different layer can change the interpretation once merged.
-    if supplied !== supplied_stagnation_limit(flat)
-        flat[:_ArchiveStagnationDefaults] = isnothing(supplied) ? flat[:MaxStepsWithoutProgress] : true
-    end
-    return flat
 end
 
 # stepping optimizer has it's own evaluator, get a reference

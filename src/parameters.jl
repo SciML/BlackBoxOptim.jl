@@ -38,6 +38,9 @@ end
 Base.show(io::IO, ::MIME{Symbol("text/plain")}, dc::DictChain) = show(io, dc)
 
 function Base.getindex(p::DictChain, key)
+    if p isa ParamsDictChain && key === :_ArchiveStagnationDefaults
+        return flatten(p)[key]
+    end
     for d in p.dicts
         haskey(d, key) && return getindex(d, key)
     end
@@ -50,6 +53,9 @@ function Base.setindex!(p::DictChain{K, V}, value, key) where {K, V}
 end
 
 function Base.haskey(p::DictChain, key)
+    if p isa ParamsDictChain && key === :_ArchiveStagnationDefaults
+        return haskey(flatten(p), key)
+    end
     for d in p.dicts
         haskey(d, key) && return true
     end
@@ -70,12 +76,16 @@ function Base.merge!(dc::DictChain{K, V}, d::Dict{K, V}) where {K, V}
     return dc
 end
 
-function Base.merge!(d::Dict{K, V}, dc::DictChain{K, V}) where {K, V}
-    for dict in reverse(dc.dicts)
-        merge!(d, dict)
+Base.merge!(d::Dict{K, V}, dc::DictChain{K, V}) where {K, V} = merge_layers!(d, dc)
+
+function merge_layers!(d::Dict, dc::DictChain)
+    for dict in Iterators.reverse(dc.dicts)
+        merge_layers!(d, dict)
     end
     return d
 end
+
+merge_layers!(d::Dict, layer::AbstractDict) = merge!(d, layer)
 
 # since Base.merge(Dict, Dict) generates Dict, we need another name
 # for operation that generates DictChain.
@@ -122,6 +132,26 @@ const ParamsDict = Dict{Symbol, Any}
 The default chained parameter storage in `BlackBoxOptim`.
 """
 const ParamsDictChain = DictChain{Symbol, Any}
+
+function Base.merge!(d::ParamsDict, params::ParamsDictChain)
+    supplied = supplied_stagnation_limit(chain(d, params))
+    merge_layers!(d, params)
+    # A default marker from a different layer can change meaning once merged.
+    if supplied !== supplied_stagnation_limit(d)
+        d[:_ArchiveStagnationDefaults] = isnothing(supplied) ? d[:MaxStepsWithoutProgress] : true
+    end
+    return d
+end
+
+# Dict constructors and collect iterate over the same effective pairs as convert.
+Base.length(params::ParamsDictChain) = length(flatten(params))
+
+function Base.iterate(params::ParamsDictChain, state = (flatten(params),))
+    next = iterate(state...)
+    next === nothing && return nothing
+    pair, index = next
+    return pair, (first(state), index)
+end
 
 """
 The default placeholder value for parameters argument.

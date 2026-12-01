@@ -157,10 +157,32 @@ end
         @test best_fitness(limited) == 2.0
 
         # A separate options layer explicitly supplies the same number as the saved default.
-        overridden = chain(parameters(initial), Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000))
-        for saved in (overridden, flatten(overridden))
-            limited_again = bboptimize(improve_at_step(10_003), saved; scalar..., MaxSteps = 10_050)
-            @test BlackBoxOptim.iterations(limited_again) == 10_001
+        override = Dict{Symbol, Any}(:MaxStepsWithoutProgress => 10_000)
+        overridden = chain(parameters(initial), override)
+        merged = merge(parameters(initial), override)
+        conversions = (
+            "chain" => () -> overridden,
+            "flatten" => () -> flatten(overridden),
+            "merged chain" => () -> merged,
+            "typed convert" => () -> convert(Dict{Symbol, Any}, merged),
+            "untyped convert" => () -> convert(Dict, merged),
+            "copy" => () -> copy(merged),
+            "copy!" => () -> copy!(Dict{Symbol, Any}(), merged),
+            "merge!" => () -> merge!(Dict{Symbol, Any}(), merged),
+            "merge with one argument" => () -> merge(merged),
+            "merge with three arguments" => () -> merge(Dict{Symbol, Any}(), merged, Dict{Symbol, Any}()),
+            "Dict constructor" => () -> Dict(merged),
+            "ParamsDict constructor" => () -> BlackBoxOptim.ParamsDict(merged),
+            "collected pairs" => () -> Dict(collect(merged)),
+            "pairs iterator" => () -> Dict(pairs(merged)),
+            "pairs from indexed keys" => () -> Dict(key => merged[key] for key in keys(merged)),
+            "splatted pairs" => () -> Dict(merged...),
+        )
+        for (name, materialize) in conversions
+            @testset "$name" begin
+                limited_again = bboptimize(improve_at_step(10_003), materialize(); scalar..., MaxSteps = 10_050)
+                @test BlackBoxOptim.iterations(limited_again) == 10_001
+            end
         end
     end
 
