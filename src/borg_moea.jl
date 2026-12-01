@@ -28,6 +28,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
     wrecombinate_update_period::Int
     restart_check_period::Int
     max_steps_without_ϵ_progress::Int
+    max_restarts::Union{Int, Nothing}
 
     recombinate::Vector{CrossoverOperator} # recombination operators
     recomb_fit_job::Union{AbstractFitnessEvaluationJob, Nothing} # job for fitness calculation of recombined candidates (for AsyncEval version)
@@ -50,6 +51,13 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = fitness_scheme(problem)
         isa(fit_scheme, TupleFitnessScheme) || throw(ArgumentError("BorgMOEA can only solve problems with `TupleFitnessScheme`"))
         !isempty(recombinate) || throw(ArgumentError("No recombinate operators specified"))
+        max_restarts = get(params, :MaxRestarts, nothing)
+        if max_restarts !== nothing && !(max_restarts isa Integer && 0 <= max_restarts <= typemax(Int))
+            throw(ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as Int"))
+        end
+        if max_restarts !== nothing && (get(params, :NThreads, 0) > 0 || !isempty(get(params, :Workers, ())))
+            throw(ArgumentError("MaxRestarts requires serial evaluation (set NThreads=0 and leave Workers empty)"))
+        end
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
@@ -58,7 +66,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
-            params[:MaxStepsWithoutEpsProgress],
+            params[:MaxStepsWithoutEpsProgress], max_restarts,
             recombinate, nothing,
             TournamentSelector(fit_scheme, ceil(Int, params[:τ] * popsize(pop))), modify, embed
         )
@@ -75,7 +83,8 @@ const BorgMOEA_DefaultParameters = chain(
         :ζ => 1.0,        # dampening coefficient for recombination operator weights
         :RestartCheckPeriod => 1000,
         :OperatorsUpdatePeriod => 100,
-        :MaxStepsWithoutEpsProgress => 100
+        :MaxStepsWithoutEpsProgress => 100,
+        :MaxRestarts => nothing
     )
 )
 
@@ -109,14 +118,31 @@ archive(alg::BorgMOEA) = alg.evaluator.archive
 
 set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
 
+# The archive counts a restart when its refill starts.
+restart_limit_reached(alg::BorgMOEA) =
+    alg.max_restarts !== nothing && archive(alg).n_restarts >= alg.max_restarts
+
+function check_stop_condition(alg::BorgMOEA, ctrl)
+    if alg.n_steps > 0 && restart_limit_reached(alg)
+        return "Max number of restarts ($(alg.max_restarts)) reached"
+    end
+    return ""
+end
+
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)
     if alg.n_steps == 0
-        # make sure fitness is calculated for every population member when starting,
-        # it guarantees that no Pareto set elements would be lost when continuing
-        # optimization and using the previous pareto_frontier() as the starting population
-        update_population_fitness!(alg)
+        if alg.max_restarts === nothing
+            update_population_fitness!(alg)
+        else
+            archive_initial_population!(alg)
+            if alg.max_restarts === 0
+                alg.n_steps += 1
+                return alg
+            end
+        end
     end
+    restart_limit_reached(alg) && return alg
 
     alg.n_steps += 1
     if alg.n_steps >= alg.last_restart_check + alg.restart_check_period
@@ -128,6 +154,7 @@ function step!(alg::BorgMOEA)
             ) ||
                 noprogress_streak(archive(alg), since_restart = true) >= alg.max_steps_without_ϵ_progress
             restart!(alg)
+            restart_limit_reached(alg) && return alg
         end
     end
     if alg.n_steps >= alg.last_wrecombinate_update + alg.wrecombinate_update_period
@@ -139,6 +166,14 @@ function step!(alg::BorgMOEA)
     recomb_op_ix = rand(alg.recombinate_distr)
     recombine_individuals!(alg, recomb_op_ix, alg.recombinate[recomb_op_ix])
     return alg
+end
+
+copy_archive_member!(pop, ix, member) = (pop[ix] = member)
+
+function copy_archive_member!(
+        pop::FitPopulation{NTuple{N, F}}, ix, member::EpsBoxFrontierIndividual{N, F}
+    ) where {N, F}
+    return pop[ix] = Candidate(params(member), ix, convert(NTuple{N, F}, fitness(member)))
 end
 
 # "kernel function" of step() that would specialize to given xover operator type
@@ -153,7 +188,7 @@ function recombine_individuals!(alg::BorgMOEA, recomb_op_ix::Int, recomb_op::Cro
     if !isempty(archive(alg))
         # get one parent from the archive and copy it to the fitrst transient member
         arch_ix = transient_range(alg.population)[1]
-        alg.population[arch_ix] = rand_front_elem(archive(alg))
+        copy_archive_member!(alg.population, arch_ix, rand_front_elem(archive(alg)))
         push!(parent_indices, arch_ix)
     end
     # Crossover parents and target
@@ -223,7 +258,7 @@ function process_candidate!(alg::BorgMOEA, candi::Candidate)
             alg.rand_check_order[j] = alg.rand_check_order[i]
             alg.rand_check_order[i] = ix
         end
-        cur_comp = hat_comp(ifitness, fitness(alg.population, ix))[1]
+        cur_comp = hat_comp(ifitness, fitness(alg.population, ix))
         if cur_comp > 0 # new candidate does not dominate
             comp = cur_comp
             break
@@ -267,6 +302,25 @@ function trace_state(io::IO, alg::BorgMOEA, mode::Symbol)
             )
         end
     end
+end
+
+function archive_initial_population!(alg::BorgMOEA)
+    pop = alg.population
+    evaluator = alg.evaluator
+    a = archive(alg)
+    objective_fitness_type = fitness_type(problem(evaluator))
+    for candidate in PopulationCandidatesIterator(pop, nothing)
+        if isnafitness(fitness(candidate), fitness_scheme(a))
+            update_fitness!(evaluator, candidate)
+        else
+            # Reindex cached fitness for the current epsilon boxes.
+            fit = archived_fitness(convert(objective_fitness_type, fitness(candidate)), a)
+            add_candidate!(a, fit, params(candidate), candidate.tag, num_evals(evaluator))
+            candidate.fitness = fit
+        end
+        accept_candi!(pop, candidate)
+    end
+    return nothing
 end
 
 update_population_fitness!(alg::BorgMOEA) =
@@ -348,7 +402,7 @@ function restart!(alg::BorgMOEA)
     for (candi_ix, candi) in enumerate(pareto_frontier(archive(alg)))
         delegate_pos > length(delegate_ixs) && break
         @inbounds if delegate_ixs[delegate_pos] == candi_ix
-            alg.population[delegate_pos] = candi
+            copy_archive_member!(alg.population, delegate_pos, candi)
             delegate_pos += 1 # move to the next delegate
         end
     end

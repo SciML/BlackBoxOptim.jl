@@ -153,3 +153,5 @@ Called by `OptRunController` `trace_progress()`.
 Override it for your optimizer to generate method-specific diagnostic traces.
 """
 function trace_state(io::IO, optimizer::Optimizer, mode::Symbol) end
+
+check_stop_condition(optimizer::Optimizer, ctrl) = ""
