@@ -1,3 +1,5 @@
+include("helper.jl")
+
 @testset "Frequency Adaptation" begin
 
     @testset "returns all indices once in the first block" begin
@@ -31,8 +33,8 @@
             end
             uprep(n)
             @test counts == ones(Int, n)
-            uprep(20*n)
-            @test counts[1] > sum(counts[2:end])/(n-1)
+            uprep(20 * n)
+            @test counts[1] > sum(counts[2:end]) / (n - 1)
         end
     end
 end

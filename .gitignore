@@ -1,5 +1,7 @@
 external/*
 spikes/**/*.csv
-*.jl.cov
+*.cov
 examples/benchmarking/*.log
 examples/benchmarking/comparison*.csv
+*Manifest.toml
+.vscode/*

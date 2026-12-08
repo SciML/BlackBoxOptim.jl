@@ -1,10 +1,10 @@
 """
 `Archive` saves information about promising solutions during an optimization run.
 """
-abstract type Archive{F,FS<:FitnessScheme} end
+abstract type Archive{F, FS <: FitnessScheme} end
 
 numdims(a::Archive) = a.numdims
-fitness_type(a::Archive{F}) where F = F
+fitness_type(a::Archive{F}) where {F} = F
 fitness_scheme(a::Archive) = a.fit_scheme
 
 """
@@ -12,7 +12,8 @@ fitness_scheme(a::Archive) = a.fit_scheme
 
 Converts given fitness `fit` to the format used by the archive `a`.
 """
-archived_fitness(fit::Any, a::Archive) = convert(fitness_type(a), fit, fitness_scheme(a))
+archived_fitness(fit::F, ::Archive{F}) where {F} = fit
+archived_fitness(fit, a::Archive) = convert(fitness_type(a), fit, fitness_scheme(a))
 
 """
 Base class for individuals stored in `Archive`.
@@ -29,17 +30,17 @@ struct TopListIndividual{F} <: ArchivedIndividual{F}
     fitness::F
     tag::Int
 
-    TopListIndividual(params::AbstractIndividual, fitness::F, tag::Int) where F =
+    TopListIndividual(params::AbstractIndividual, fitness::F, tag::Int) where {F} =
         new{F}(params, fitness, tag)
 end
 
-Base.:(==)(x::TopListIndividual{F}, y::TopListIndividual{F}) where F =
-  (x.fitness == y.fitness) && (x.params == y.params)
+Base.:(==)(x::TopListIndividual{F}, y::TopListIndividual{F}) where {F} =
+    (x.fitness == y.fitness) && (x.params == y.params)
 
 """
 Fitness as stored in `TopListArchive`.
 """
-struct TopListFitness{F<:Number}
+struct TopListFitness{F <: Number}
     fitness::F            # current fitness
     fitness_improvement_ratio::Float64
     num_fevals::Int     # number of fitness evaluations so far
@@ -56,7 +57,7 @@ candidates seen so far.
 The two last best fitness values could be used to estimate a confidence interval for how much improvement
 potential there is.
 """
-mutable struct TopListArchive{F<:Number,FS<:FitnessScheme} <: Archive{F,FS}
+mutable struct TopListArchive{F <: Number, FS <: FitnessScheme} <: Archive{F, FS}
     fit_scheme::FS        # Fitness scheme used
     start_time::Float64   # Time when archive created, we use this to approximate the starting time for the opt...
     numdims::Int          # Number of dimensions in the optimization problem. Needed for confidence interval estimation.
@@ -72,21 +73,48 @@ mutable struct TopListArchive{F<:Number,FS<:FitnessScheme} <: Archive{F,FS}
     # class is: `(magnitude_class, time, num_fevals, fitness, width_of_confidence_interval)`
     fitness_history::Vector{TopListFitness{F}}
 
-    function TopListArchive(fit_scheme::FS, numdims::Integer,
-                            capacity::Integer = 10) where FS<:FitnessScheme
+    function TopListArchive(
+            fit_scheme::FS, numdims::Integer,
+            capacity::Integer = 10
+        ) where {FS <: FitnessScheme}
         F = fitness_type(FS)
-        new{F,FS}(fit_scheme, time(), numdims, 0, capacity,
-                  TopListIndividual{F}[], TopListFitness{F}[])
+        return new{F, FS}(
+            fit_scheme, time(), numdims, 0, capacity,
+            TopListIndividual{F}[], TopListFitness{F}[]
+        )
     end
 end
 
 fitness_scheme(a::TopListArchive) = a.fit_scheme
+
+"""
+    capacity(a)
+
+Return the maximum number of candidates retained by archive `a`.
+"""
 capacity(a::TopListArchive) = a.capacity
 Base.length(a::TopListArchive) = length(a.candidates)
 Base.isempty(a::TopListArchive) = isempty(a.candidates)
 
+"""
+    best_candidate(x)
+
+Return the best candidate stored in an archive or optimization result.
+"""
 best_candidate(a::TopListArchive) = a.candidates[1].params
+
+"""
+    best_fitness(x)
+
+Return the best fitness stored in an archive or optimization result.
+"""
 best_fitness(a::TopListArchive) = !isempty(a.candidates) ? fitness(a.candidates[1]) : nafitness(fitness_scheme(a))
+
+"""
+    last_top_fitness(a::TopListArchive)
+
+Return the worst fitness currently retained in the top-list archive.
+"""
 last_top_fitness(a::TopListArchive) = !isempty(a.candidates) ? fitness(a.candidates[end]) : nafitness(fitness_scheme(a))
 
 """
@@ -95,11 +123,11 @@ last_top_fitness(a::TopListArchive) = !isempty(a.candidates) ? fitness(a.candida
 The difference between the current best fitness and the former best fitness.
 """
 function delta_fitness(a::TopListArchive)
-    if length(a.fitness_history) < 2
+    return if length(a.fitness_history) < 2
         Inf
     else
         # FIXME aggregate fitness?
-        abs(a.fitness_history[end].fitness - a.fitness_history[end-1].fitness)
+        abs(a.fitness_history[end].fitness - a.fitness_history[end - 1].fitness)
     end
 end
 
@@ -120,23 +148,29 @@ end
 
 Add a candidate with a fitness to the archive (if it is good enough).
 """
-function add_candidate!(a::TopListArchive{F}, fitness::F, candidate::AbstractIndividual,
-                        tag::Int=0, num_fevals::Int=-1) where F
+function add_candidate!(
+        a::TopListArchive{F}, fitness::F, candidate::AbstractIndividual,
+        tag::Int = 0, num_fevals::Int = -1
+    ) where {F}
     a.num_fitnesses += 1
-    if (num_fevals == -1) num_fevals = a.num_fitnesses end
+    if (num_fevals == -1)
+        num_fevals = a.num_fitnesses
+    end
 
     if isempty(a.fitness_history) || is_better(fitness, best_fitness(a), fitness_scheme(a))
         # Save fitness history so we can reconstruct the most important events later.
         push!(a.fitness_history, TopListFitness{F}(fitness, fitness_improvement_ratio(a, fitness), num_fevals, time()))
     end
 
-    if length(a) < capacity(a) ||
-       !isempty(a.candidates) && is_better(fitness, last_top_fitness(a), fitness_scheme(a))
+    return if length(a) < capacity(a) ||
+            !isempty(a.candidates) && is_better(fitness, last_top_fitness(a), fitness_scheme(a))
         new_cand = TopListIndividual(copy(candidate), fitness, tag)
         fs = fitness_scheme(a)
-        ix = searchsortedfirst(a.candidates, new_cand,
-                               # FIXME use lt=fitness_scheme(a) when v0.5 #14919 would be fixed
-                               by=BlackBoxOptim.fitness, lt=(x, y) -> is_better(x, y, fs))
+        ix = searchsortedfirst(
+            a.candidates, new_cand,
+            # FIXME use lt=fitness_scheme(a) when v0.5 #14919 would be fixed
+            by = BlackBoxOptim.fitness, lt = (x, y) -> is_better(x, y, fs)
+        )
         if ix > length(a) || a.candidates[ix] != new_cand
             insert!(a.candidates, ix, new_cand)
         end
@@ -150,17 +184,17 @@ Used for archiving candidates separately for each magnitude class.
 """
 function magnitude_class(f)
     f = float(f)
-    if f == 0.0
-        (-1.0, 1e100)
+    return if f == 0.0
+        (-1.0, 1.0e100)
     else
-        (sign(f), floor(10.0*log10(abs(f)))/10.0)
+        (sign(f), floor(10.0 * log10(abs(f))) / 10.0)
     end
 end
 
 function fitness_improvement_ratio(a::Archive, newFitness)
     try
         bestfitness = best_fitness(a)
-        return abs( (bestfitness - newFitness) / bestfitness )
+        return abs((bestfitness - newFitness) / bestfitness)
     catch
         return 0.0
     end
@@ -172,12 +206,26 @@ Get the distance from a fitness value to the optimum/best known fitness value.
 distance_to_optimum(fitness, bestfitness) = abs(fitness - bestfitness)
 
 function fitness_history_csv_header(a::Archive)
-    "Date,Time,ElapsedTime,Magnitude,NumFuncEvals,FitnessImprovementRatio,Fitness"
+    return "Date,Time,ElapsedTime,Magnitude,NumFuncEvals,FitnessImprovementRatio,Fitness"
 end
 
-function save_fitness_history_to_csv_file(a::Archive, filename = "fitness_history.csv";
-    header_prefix = "", line_prefix = "",
-    include_header = true, bestfitness = nothing)
+"""
+    save_fitness_history_to_csv_file(a::Archive, filename = "fitness_history.csv"; kwargs...)
+
+Append the archive fitness history to a CSV file.
+
+# Keywords
+
+- `header_prefix`: text prepended to the CSV header.
+- `line_prefix`: text prepended to each row.
+- `include_header`: whether to write the header row.
+- `bestfitness`: optional known optimum used to add a distance-to-optimum column.
+"""
+function save_fitness_history_to_csv_file(
+        a::Archive, filename = "fitness_history.csv";
+        header_prefix = "", line_prefix = "",
+        include_header = true, bestfitness = nothing
+    )
 
     fh = open(filename, "a+")
 
@@ -185,7 +233,7 @@ function save_fitness_history_to_csv_file(a::Archive, filename = "fitness_histor
         header = [header_prefix, fitness_history_csv_header(a)]
 
         if bestfitness != nothing
-        push!(header, "DistanceToBestFitness")
+            push!(header, "DistanceToBestFitness")
         end
 
         println(fh, join(header, ","))
@@ -194,9 +242,11 @@ function save_fitness_history_to_csv_file(a::Archive, filename = "fitness_histor
     for af in a.fitness_history
         mc = magnitude_class(af.fitness)
 
-        line = [line_prefix, strftime("%Y-%m-%d,%T", af.timestamp),
-            af.timestamp-a.start_time,
-            mc[1]*mc[2], af.num_fevals, af.fitness_improvement_ratio, af.fitness]
+        line = [
+            line_prefix, Libc.strftime("%Y-%m-%d,%T", af.timestamp),
+            af.timestamp - a.start_time,
+            mc[1] * mc[2], af.num_fevals, af.fitness_improvement_ratio, af.fitness,
+        ]
 
         if bestfitness != nothing
             push!(line, distance_to_optimum(af.fitness, bestfitness))
@@ -205,7 +255,7 @@ function save_fitness_history_to_csv_file(a::Archive, filename = "fitness_histor
         println(fh, join(line, ","))
     end
 
-    close(fh)
+    return close(fh)
 end
 
 """
@@ -222,7 +272,7 @@ function merge_fitness_histories(histories)
     current_feval = 1
 
     # Find max history length
-    maxlen = mapreduce( length, max, histories )
+    maxlen = mapreduce(length, max, histories)
 
     while maximum(counts) < maxlen
         # Find min feval for current events, this is the next current feval
@@ -231,6 +281,7 @@ function merge_fitness_histories(histories)
             # FIXME ???
         end
     end
+    return
 end
 
 # Merge the fitness histories and save the average values of the fitness,
@@ -268,7 +319,7 @@ function width_of_confidence_interval(a::Archive, p = 0.01)
         l1 = fitness(a.candidates[1])
         l2 = fitness(a.candidates[2])
         # We use abs below so it works also for maximization.
-        abs(l2 - l1) / ( (1-p)^(-2/a.numdims) - 1)
+        abs(l2 - l1) / ((1 - p)^(-2 / a.numdims) - 1)
     end
 end
 
