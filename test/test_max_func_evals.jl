@@ -61,6 +61,20 @@ end
 
     res = bboptimize(improves_at(10_003); opts..., MaxFuncEvals = 10_500)
     @test best_fitness(res) == 1.0
+    effective = parameters(res)
+    @test effective[:MaxStepsWithoutProgress] == 0
+    for saved_params in (effective, flatten(effective))
+        replay = bboptimize(improves_at(10_003), saved_params)
+        @test parameters(replay)[:MaxStepsWithoutProgress] == 0
+        @test best_fitness(replay) == 1.0
+        @test BlackBoxOptim.stop_reason(replay) == "Max number of function evaluations (10500) reached"
+    end
+
+    limited = bboptimize(improves_at(10_003), effective; MaxStepsWithoutProgress = 3)
+    @test parameters(limited)[:MaxStepsWithoutProgress] == 3
+    @test BlackBoxOptim.stop_reason(limited) == "No progress for more than 3 iterations"
+    replay = bboptimize(improves_at(10_003), parameters(limited))
+    @test BlackBoxOptim.stop_reason(replay) == "No progress for more than 3 iterations"
 
     res = bboptimize(improves_at(4); opts..., MaxStepsWithoutProgress = 3)
     @test BlackBoxOptim.iterations(res) == 8
@@ -83,6 +97,24 @@ end
         Method = :borg_moea, FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
         SearchRange = (-5.0, 5.0), NumDimensions = 2, MaxSteps = 10, TraceMode = :silent
     )
-    bboptimize(ctrl)
+    res = bboptimize(ctrl)
     @test BlackBoxOptim.lastrun(ctrl).max_steps_without_progress == 10_000
+    @test parameters(res)[:MaxStepsWithoutProgress] == 10_000
+end
+
+struct SimpleScalarScheme <: FitnessScheme{Float64} end
+BlackBoxOptim.is_minimizing(::SimpleScalarScheme) = true
+BlackBoxOptim.is_better(a::Float64, b::Float64, ::SimpleScalarScheme) = a < b
+
+@testset "Disabled stagnation with a custom fitness scheme" begin
+    for limit in (NamedTuple(), (; MaxStepsWithoutProgress = 0))
+        res = bboptimize(
+            x -> 2.0;
+            Method = :generating_set_search, FitnessScheme = SimpleScalarScheme(),
+            NumDimensions = 2, SearchRange = (-5.0, 5.0), MaxSteps = 20, TraceMode = :silent,
+            limit...
+        )
+        @test best_fitness(res) == 2.0
+        @test BlackBoxOptim.stop_reason(res) == "Max number of steps (20) reached"
+    end
 end

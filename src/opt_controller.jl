@@ -338,6 +338,8 @@ function run!(ctrl::OptRunController)
 
         ctrl.start_time = time()
         ctrl.num_steps = 0
+        archive = ctrl.evaluator.archive
+        track_stagnation = archive isa TopListArchive && ctrl.max_steps_without_progress > 0
         num_steps_without_progress = 0
         while isempty(ctrl.stop_reason)
             # Report on progress every now and then...
@@ -346,7 +348,7 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
-            best_fitness_before_step = best_fitness(ctrl)
+            best_fitness_before_step = track_stagnation ? best_fitness(archive) : nothing
             nstep_better = step!(ctrl)
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
@@ -358,14 +360,16 @@ function run!(ctrl::OptRunController)
                 ctrl.num_steps_without_fevals = 0
             end
             ctrl.last_num_fevals = num_func_evals(ctrl)
-            fit_scheme = fitness_scheme(ctrl.evaluator.archive)
-            best_fitness_after_step = best_fitness(ctrl)
-            has_progress = if isnafitness(best_fitness_before_step, fit_scheme)
-                !isnafitness(best_fitness_after_step, fit_scheme)
-            else
-                is_better(best_fitness_after_step, best_fitness_before_step, fit_scheme)
+            if track_stagnation
+                fit_scheme = fitness_scheme(archive)
+                best_fitness_after_step = best_fitness(archive)
+                has_progress = if isnafitness(best_fitness_before_step, fit_scheme)
+                    !isnafitness(best_fitness_after_step, fit_scheme)
+                else
+                    is_better(best_fitness_after_step, best_fitness_before_step, fit_scheme)
+                end
+                num_steps_without_progress = has_progress ? 0 : num_steps_without_progress + 1
             end
-            num_steps_without_progress = has_progress ? 0 : num_steps_without_progress + 1
 
             # Callback every now and then (if a callback interval has been set)...
             if ctrl.callback_interval >= 0.0
