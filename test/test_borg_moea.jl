@@ -52,4 +52,38 @@ include("helper.jl")
         )
         @test BlackBoxOptim.general_stop_reason(res) == "Max number of restarts (3) reached"
     end
+    @testset "MaxRestarts boundary" begin
+        objective(x) = (1.0, 1.0)
+        options = (
+            Method = :borg_moea, NumDimensions = 2,
+            FitnessScheme = ParetoFitnessScheme{2}(is_minimizing = true),
+            MaxSteps = 6, RestartCheckPeriod = 1, TraceMode = :silent,
+        )
+
+        @testset "Exhausted restart budget" begin
+            ctrl = bbsetup(objective; options..., MaxRestarts = 1)
+            first_run = bboptimize(ctrl)
+            @test BlackBoxOptim.stop_reason(first_run) == "Max number of restarts (1) reached"
+            @test ctrl.optimizer.n_restarts == 1
+
+            resumed_run = bboptimize(ctrl)
+            @test BlackBoxOptim.stop_reason(resumed_run) == BlackBoxOptim.stop_reason(first_run)
+            @test ctrl.optimizer.n_restarts == 1
+            @test BlackBoxOptim.f_calls(resumed_run) == BlackBoxOptim.f_calls(first_run)
+            @test BlackBoxOptim.iterations(resumed_run) == 0
+        end
+
+        @testset "Zero restart budget" begin
+            ctrl = bbsetup(objective; options..., MaxRestarts = 0, PopulationSize = 50)
+            result = bboptimize(ctrl)
+            @test BlackBoxOptim.stop_reason(result) == "Max number of restarts (0) reached"
+            @test ctrl.optimizer.n_restarts == 0
+            @test BlackBoxOptim.iterations(result) == 0
+            @test BlackBoxOptim.f_calls(result) == 50
+            @test !isempty(pareto_frontier(result))
+            @test best_fitness(result) == (1.0, 1.0)
+        end
+
+        @test_throws ArgumentError bbsetup(objective; options..., MaxRestarts = -1)
+    end
 end

@@ -51,6 +51,10 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = fitness_scheme(problem)
         isa(fit_scheme, TupleFitnessScheme) || throw(ArgumentError("BorgMOEA can only solve problems with `TupleFitnessScheme`"))
         !isempty(recombinate) || throw(ArgumentError("No recombinate operators specified"))
+        max_restarts = params[:MaxRestarts]
+        if !isnothing(max_restarts) && !(max_restarts isa Integer && 0 <= max_restarts <= typemax(Int))
+            throw(ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as an Int"))
+        end
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
@@ -59,7 +63,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
-            params[:MaxStepsWithoutEpsProgress], params[:MaxRestarts],
+            params[:MaxStepsWithoutEpsProgress], isnothing(max_restarts) ? nothing : Int(max_restarts),
             recombinate, nothing,
             TournamentSelector(fit_scheme, ceil(Int, params[:τ] * popsize(pop))), modify, embed
         )
@@ -110,6 +114,13 @@ end
 archive(alg::BorgMOEA) = alg.evaluator.archive
 
 set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
+
+function setup!(alg::BorgMOEA)
+    if alg.max_restarts == 0 && isempty(archive(alg))
+        update_population_fitness!(alg)
+    end
+    return nothing
+end
 
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)

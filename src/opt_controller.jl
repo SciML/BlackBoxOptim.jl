@@ -329,6 +329,9 @@ function run!(ctrl::OptRunController)
 
         ctrl.start_time = time()
         ctrl.num_steps = 0
+        if isempty(ctrl.stop_reason)
+            ctrl.stop_reason = check_stop_condition(ctrl.optimizer, ctrl)
+        end
         while isempty(ctrl.stop_reason)
             # Report on progress every now and then...
             if (time() - ctrl.last_report_time) > ctrl.trace_interval
