@@ -226,7 +226,11 @@ function check_stop_condition(ctrl::OptRunController)
         return "Max number of steps ($(ctrl.max_steps)) reached"
     end
 
-    return check_stop_condition(ctrl.evaluator, ctrl)
+    eval_check = check_stop_condition(ctrl.evaluator, ctrl)
+    isempty(eval_check) || return eval_check
+
+    optimizer_check = check_stop_condition(ctrl.optimizer, ctrl)
+    return optimizer_check
 
     return "" # empty string, no termination
 end
@@ -325,6 +329,9 @@ function run!(ctrl::OptRunController)
 
         ctrl.start_time = time()
         ctrl.num_steps = 0
+        if isempty(ctrl.stop_reason)
+            ctrl.stop_reason = check_stop_condition(ctrl.optimizer, ctrl)
+        end
         while isempty(ctrl.stop_reason)
             # Report on progress every now and then...
             if (time() - ctrl.last_report_time) > ctrl.trace_interval
