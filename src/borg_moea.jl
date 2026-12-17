@@ -28,6 +28,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
     wrecombinate_update_period::Int
     restart_check_period::Int
     max_steps_without_ϵ_progress::Int
+    max_restarts::Union{Int, Nothing} # how many restarts before termination
 
     recombinate::Vector{CrossoverOperator} # recombination operators
     recomb_fit_job::Union{AbstractFitnessEvaluationJob, Nothing} # job for fitness calculation of recombined candidates (for AsyncEval version)
@@ -50,6 +51,10 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
         fit_scheme = fitness_scheme(problem)
         isa(fit_scheme, TupleFitnessScheme) || throw(ArgumentError("BorgMOEA can only solve problems with `TupleFitnessScheme`"))
         !isempty(recombinate) || throw(ArgumentError("No recombinate operators specified"))
+        max_restarts = params[:MaxRestarts]
+        if !isnothing(max_restarts) && !(max_restarts isa Integer && 0 <= max_restarts <= typemax(Int))
+            throw(ArgumentError("MaxRestarts must be nothing or a nonnegative integer representable as an Int"))
+        end
         fit_scheme = EpsBoxDominanceFitnessScheme(fit_scheme, params[:ϵ])
         archive = EpsBoxArchive(fit_scheme, params)
         evaluator = make_evaluator(problem, archive, params)
@@ -58,7 +63,7 @@ mutable struct BorgMOEA{FS <: FitnessScheme, V <: Evaluator, P <: Population, M 
             params[:τ], params[:γ], params[:γ_δ], params[:PopulationSize],
             Categorical(ones(length(recombinate)) / length(recombinate)),
             params[:θ], params[:ζ], params[:OperatorsUpdatePeriod], params[:RestartCheckPeriod],
-            params[:MaxStepsWithoutEpsProgress],
+            params[:MaxStepsWithoutEpsProgress], isnothing(max_restarts) ? nothing : Int(max_restarts),
             recombinate, nothing,
             TournamentSelector(fit_scheme, ceil(Int, params[:τ] * popsize(pop))), modify, embed
         )
@@ -75,7 +80,8 @@ const BorgMOEA_DefaultParameters = chain(
         :ζ => 1.0,        # dampening coefficient for recombination operator weights
         :RestartCheckPeriod => 1000,
         :OperatorsUpdatePeriod => 100,
-        :MaxStepsWithoutEpsProgress => 100
+        :MaxStepsWithoutEpsProgress => 100,
+        :MaxRestarts => nothing,
     )
 )
 
@@ -109,6 +115,13 @@ archive(alg::BorgMOEA) = alg.evaluator.archive
 
 set_candidate!(o::BorgMOEA, x0) = set_candidate!(o.population, x0)
 
+function setup!(alg::BorgMOEA)
+    if alg.max_restarts == 0 && isempty(archive(alg))
+        update_population_fitness!(alg)
+    end
+    return nothing
+end
+
 # Take one step of Borg MOEA.
 function step!(alg::BorgMOEA)
     if alg.n_steps == 0
@@ -140,6 +153,10 @@ function step!(alg::BorgMOEA)
     recombine_individuals!(alg, recomb_op_ix, alg.recombinate[recomb_op_ix])
     return alg
 end
+
+check_stop_condition(alg::BorgMOEA, ctrl) =
+    isnothing(alg.max_restarts) || (alg.n_restarts < alg.max_restarts) ? "" :
+    "Max number of restarts ($(alg.max_restarts)) reached"
 
 # "kernel function" of step() that would specialize to given xover operator type
 function recombine_individuals!(alg::BorgMOEA, recomb_op_ix::Int, recomb_op::CrossoverOperator)

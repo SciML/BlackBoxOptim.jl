@@ -131,6 +131,8 @@ best_wfitness, idx = findmin(map(elm -> weighedfitness(fitness(elm), weight), pf
 bsw = params(pf[idx])
 ```
 
+Set `MaxRestarts` when creating a Borg optimizer to cap its cumulative number of restarts across calls to `bboptimize(ctrl)` on the same controller. Use a nonnegative integer, or `nothing` for an unlimited restart budget (the default). With a zero budget, Borg evaluates the starting population and returns its frontier without taking an optimization step.
+
 # Configurable Options
 
 The section above described the basic API for the `BlackBoxOptim` package. There is a large number of different optimization algorithms that you can select with the `Method` keyword (`adaptive_de_rand_1_bin`, `adaptive_de_rand_1_bin_radiuslimited`, `separable_nes`, `xnes`, `de_rand_1_bin`, `de_rand_2_bin`, `de_rand_1_bin_radiuslimited`, `de_rand_2_bin_radiuslimited`, `random_search`, `generating_set_search`, `probabilistic_descent`, `borg_moea`).

@@ -239,7 +239,11 @@ function check_stop_condition(ctrl::OptRunController, num_steps_without_progress
         return "No progress for more than $(ctrl.max_steps_without_progress) iterations"
     end
 
-    return check_stop_condition(ctrl.evaluator, ctrl)
+    eval_check = check_stop_condition(ctrl.evaluator, ctrl)
+    isempty(eval_check) || return eval_check
+
+    optimizer_check = check_stop_condition(ctrl.optimizer, ctrl)
+    return optimizer_check
 
     return "" # empty string, no termination
 end
@@ -341,6 +345,9 @@ function run!(ctrl::OptRunController)
         archive = ctrl.evaluator.archive
         track_stagnation = archive isa TopListArchive && ctrl.max_steps_without_progress > 0
         num_steps_without_progress = 0
+        if isempty(ctrl.stop_reason)
+            ctrl.stop_reason = check_stop_condition(ctrl.optimizer, ctrl)
+        end
         while isempty(ctrl.stop_reason)
             # Report on progress every now and then...
             if (time() - ctrl.last_report_time) > ctrl.trace_interval
