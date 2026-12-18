@@ -80,7 +80,10 @@ Create `OptRunController` for a given problem using specified `optimizer`.
       time), 0 disables the check
     * `:MaxSteps` max iterations gives the least control since different optimizers have 
       different "size" of their "iterations"
-    * `:MaxStepsWithoutProgress` max iterations without fitness improvement
+    * `:MaxStepsWithoutProgress` stop once more than this many consecutive iterations pass
+      without progress, 0 disables the check. Single-objective methods count improvements of
+      the best fitness and apply the limit only if it is passed to `bbsetup()` or
+      `bboptimize()`; multi-objective methods count ϵ-progress
     * `:MinDeltaFitnessTolerance` minimum delta fitness (difference between the two 
       consecutive best fitness improvements) we can accept before terminating
     * `:FitnessTolerance` stop the optimization when the best fitness found is within this 
@@ -97,7 +100,7 @@ Create `OptRunController` for a given problem using specified `optimizer`.
     * `:SaveParameters` save method/controller parameters to a JSON file
 """
 function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimizer, E <: Evaluator}
-    return OptRunController{O, E}(
+    ctrl = OptRunController{O, E}(
         optimizer, evaluator,
         [
             params[key] for key in Symbol[
@@ -109,6 +112,10 @@ function OptRunController(optimizer::O, evaluator::E, params) where {O <: Optimi
         ]...,
         0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, -1.0, "", false
     )
+    if evaluator.archive isa TopListArchive && !get(params, :LimitSingleObjectiveStagnation, false)
+        ctrl.max_steps_without_progress = 0
+    end
+    return ctrl
 end
 
 # stepping optimizer has it's own evaluator, get a reference
@@ -205,7 +212,7 @@ function elapsed_time(ctrl::OptRunController)
     return isrunning(ctrl) ? time() - ctrl.start_time : ctrl.stop_time - ctrl.start_time
 end
 
-function check_stop_condition(ctrl::OptRunController)
+function check_stop_condition(ctrl::OptRunController, num_steps_without_progress::Int = 0)
     if ctrl.shutdown
         return "Run explicitly stopped via shutdown method"
     end
@@ -224,6 +231,12 @@ function check_stop_condition(ctrl::OptRunController)
 
     if ctrl.max_steps > 0 && num_steps(ctrl) > ctrl.max_steps
         return "Max number of steps ($(ctrl.max_steps)) reached"
+    end
+
+    # `EpsBoxArchive` tracks its own ϵ-progress
+    if ctrl.evaluator.archive isa TopListArchive && ctrl.max_steps_without_progress > 0 &&
+            num_steps_without_progress > ctrl.max_steps_without_progress
+        return "No progress for more than $(ctrl.max_steps_without_progress) iterations"
     end
 
     eval_check = check_stop_condition(ctrl.evaluator, ctrl)
@@ -317,6 +330,9 @@ function shutdown_optimizer!(ctrl::OptRunController{<:AskTellOptimizer})
     return shutdown!(ctrl)
 end
 
+# Not every fitness scheme defines a missing-fitness sentinel.
+is_missing_fitness(fit, scheme) = applicable(isnafitness, fit, scheme) && isnafitness(fit, scheme)
+
 """
     run!(ctrl::OptRunController)
 
@@ -329,6 +345,9 @@ function run!(ctrl::OptRunController)
 
         ctrl.start_time = time()
         ctrl.num_steps = 0
+        archive = ctrl.evaluator.archive
+        track_stagnation = archive isa TopListArchive && ctrl.max_steps_without_progress > 0
+        num_steps_without_progress = 0
         if isempty(ctrl.stop_reason)
             ctrl.stop_reason = check_stop_condition(ctrl.optimizer, ctrl)
         end
@@ -339,6 +358,8 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
+            best_fitness_before_step =
+                track_stagnation && !isempty(archive) ? best_fitness(archive) : nothing
             nstep_better = step!(ctrl)
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
@@ -350,6 +371,19 @@ function run!(ctrl::OptRunController)
                 ctrl.num_steps_without_fevals = 0
             end
             ctrl.last_num_fevals = num_func_evals(ctrl)
+            if track_stagnation
+                fit_scheme = fitness_scheme(archive)
+                best_fitness_after_step = isempty(archive) ? nothing : best_fitness(archive)
+                has_progress = if best_fitness_after_step === nothing
+                    false
+                elseif best_fitness_before_step === nothing ||
+                        is_missing_fitness(best_fitness_before_step, fit_scheme)
+                    !is_missing_fitness(best_fitness_after_step, fit_scheme)
+                else
+                    is_better(best_fitness_after_step, best_fitness_before_step, fit_scheme)
+                end
+                num_steps_without_progress = has_progress ? 0 : num_steps_without_progress + 1
+            end
 
             # Callback every now and then (if a callback interval has been set)...
             if ctrl.callback_interval >= 0.0
@@ -362,7 +396,7 @@ function run!(ctrl::OptRunController)
             end
 
             # Check if we have a reason to stop on next loop
-            ctrl.stop_reason = check_stop_condition(ctrl)
+            ctrl.stop_reason = check_stop_condition(ctrl, num_steps_without_progress)
         end
         ctrl.stop_time = time()
     finally

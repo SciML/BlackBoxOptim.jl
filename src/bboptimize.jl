@@ -122,6 +122,7 @@ function bbsetup(functionOrProblem, parameters::Parameters = EMPTY_PARAMS; kwarg
     user_explicit = Set{Symbol}(keys(flatten(parameters)))
     problem, params = setup_problem(functionOrProblem, chain(DefaultParameters, parameters))
     check_valid!(params; user_explicit)
+    params[:LimitSingleObjectiveStagnation] = :MaxStepsWithoutProgress in user_explicit
 
     optimizer_func = chain(SingleObjectiveMethods, MultiObjectiveMethods)[params[:Method]]
     optimizer = optimizer_func(problem, params)
