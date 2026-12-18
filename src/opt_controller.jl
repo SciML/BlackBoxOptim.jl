@@ -330,6 +330,9 @@ function shutdown_optimizer!(ctrl::OptRunController{<:AskTellOptimizer})
     return shutdown!(ctrl)
 end
 
+# Not every fitness scheme defines a missing-fitness sentinel.
+is_missing_fitness(fit, scheme) = applicable(isnafitness, fit, scheme) && isnafitness(fit, scheme)
+
 """
     run!(ctrl::OptRunController)
 
@@ -355,7 +358,8 @@ function run!(ctrl::OptRunController)
             end
 
             # Take the step and then update the counters
-            best_fitness_before_step = track_stagnation ? best_fitness(archive) : nothing
+            best_fitness_before_step =
+                track_stagnation && !isempty(archive) ? best_fitness(archive) : nothing
             nstep_better = step!(ctrl)
             ctrl.num_better += nstep_better
             ctrl.num_better_since_last_report += nstep_better
@@ -369,9 +373,12 @@ function run!(ctrl::OptRunController)
             ctrl.last_num_fevals = num_func_evals(ctrl)
             if track_stagnation
                 fit_scheme = fitness_scheme(archive)
-                best_fitness_after_step = best_fitness(archive)
-                has_progress = if isnafitness(best_fitness_before_step, fit_scheme)
-                    !isnafitness(best_fitness_after_step, fit_scheme)
+                best_fitness_after_step = isempty(archive) ? nothing : best_fitness(archive)
+                has_progress = if best_fitness_after_step === nothing
+                    false
+                elseif best_fitness_before_step === nothing ||
+                        is_missing_fitness(best_fitness_before_step, fit_scheme)
+                    !is_missing_fitness(best_fitness_after_step, fit_scheme)
                 else
                     is_better(best_fitness_after_step, best_fitness_before_step, fit_scheme)
                 end

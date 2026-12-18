@@ -118,3 +118,15 @@ BlackBoxOptim.is_better(a::Float64, b::Float64, ::SimpleScalarScheme) = a < b
         @test BlackBoxOptim.stop_reason(res) == "Max number of steps (20) reached"
     end
 end
+
+@testset "Enabled stagnation with a custom fitness scheme" begin
+    res = bboptimize(
+        x -> 2.0;
+        Method = :generating_set_search, FitnessScheme = SimpleScalarScheme(),
+        NumDimensions = 2, SearchRange = (-5.0, 5.0), MaxSteps = 20,
+        MaxStepsWithoutProgress = 3, TraceMode = :silent
+    )
+    @test best_fitness(res) == 2.0
+    @test BlackBoxOptim.iterations(res) == 4
+    @test BlackBoxOptim.stop_reason(res) == "No progress for more than 3 iterations"
+end
