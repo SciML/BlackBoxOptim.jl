@@ -4,7 +4,6 @@ using DataFrames
 using BlackBoxOptim
 using ArgParse
 using CPUTime
-using Compat
 using Statistics
 using Printf: @sprintf
 

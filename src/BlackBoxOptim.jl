@@ -6,7 +6,6 @@ functions without requiring gradients.
 """
 module BlackBoxOptim
 
-import Compat
 import Distributed
 using Distributed: RemoteChannel, remotecall_fetch, workers
 import Distributions
