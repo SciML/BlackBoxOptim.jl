@@ -188,14 +188,14 @@ using PrecompileTools: @compile_workload, @setup_workload
 @setup_workload begin
     precompile_objective(x) = sum(abs2, x)
     @compile_workload begin
-        controller = bbsetup(
+        bboptimize(
             precompile_objective;
-            SearchRange = [(-1.0, 1.0), (-1.0, 1.0)],
-            Method = :random_search,
+            SearchRange = (-5.0, 5.0),
+            NumDimensions = 2,
             PopulationSize = 8,
             TraceMode = :silent,
+            MaxSteps = 1,
         )
-        bboptimize(controller; MaxSteps = 1)
     end
 end
 
