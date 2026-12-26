@@ -1,6 +1,6 @@
 name = "BlackBoxOptim"
 uuid = "a134a8b2-14d6-55f6-9291-3336d3ab0209"
-version = "0.6.14"
+version = "0.6.15"
 
 [deps]
 Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
