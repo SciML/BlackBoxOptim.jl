@@ -86,7 +86,6 @@ function separable_nes(problem::OptimizationProblem, parameters)
 end
 
 calc_sigma_learnrate_for_snes(d) = (3 + log(d)) / (5 * sqrt(d))
-calc_sigma_learnrate_for_nes(d) = (9 + 3 * log(d)) / (5 * d * sqrt(d))
 
 function ask(snes::SeparableNESOpt)
     # Sample from N(0, 1)
