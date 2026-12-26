@@ -23,7 +23,6 @@ Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 BlackBoxOptimRealtimePlotServerExt = ["HTTP", "JSON", "Sockets"]
 
 [compat]
-CSV = "0.10, 1.1"
 Compat = "4.18.1"
 Distributed = "1.10"
 Distributions = "0.25.126"
@@ -34,7 +33,6 @@ Logging = "1"
 PrecompileTools = "1.2.1"
 Printf = "1.10"
 Random = "1.10"
-SHA = "0.7, 1"
 SafeTestsets = "0.1"
 SciMLTesting = "2.4"
 Serialization = "1"
@@ -46,14 +44,12 @@ Test = "1"
 julia = "1.10"
 
 [extras]
-CSV = "336ed68f-0bac-5ca0-87d4-7b16caf5d00b"
 Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
 HTTP = "cd3eb016-35fb-5094-929b-558a96fad6f3"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
-SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
 SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
@@ -61,4 +57,4 @@ Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["CSV", "Serialization", "SHA", "LinearAlgebra", "Test", "Random", "Printf", "Distributed", "Logging", "SafeTestsets", "SciMLTesting"]
+test = ["Serialization", "LinearAlgebra", "Test", "Random", "Printf", "Distributed", "Logging", "SafeTestsets", "SciMLTesting"]
