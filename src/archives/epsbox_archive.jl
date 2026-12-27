@@ -55,6 +55,7 @@ mutable struct EpsBoxArchive{N, F, FS <: EpsBoxDominanceFitnessScheme} <: Archiv
 
     max_size::Int         # maximal frontier size
     frontier::Vector{EpsBoxFrontierIndividual{N, F}}  # candidates along the fitness Pareto frontier
+    dominated_indices::Vector{Int}
 
     EpsBoxArchive(
         fit_scheme::EpsBoxDominanceFitnessScheme{N, F};
@@ -66,7 +67,7 @@ mutable struct EpsBoxArchive{N, F, FS <: EpsBoxDominanceFitnessScheme} <: Archiv
         fit_scheme, time(), 0,
         EpsBoxFrontierIndividual{N, F}(nafitness(fit_scheme), Individual(), 0, 0, 0, NaN),
         0, 0, 0, 0, max_size,
-        EpsBoxFrontierIndividual{N, F}[]
+        EpsBoxFrontierIndividual{N, F}[], Int[]
     )
 end
 
@@ -165,19 +166,27 @@ function add_candidate!(
     end
     #@debug "New fitness: $(cand_fitness.orig) agg=$(cand_fitness.agg)"
     #@debug "Params: $candidate"
-    if any(frontel -> first(hat_compare(fitness(frontel), cand_fitness, a.fit_scheme)) == -1, a.frontier)
-        if length(a.frontier) <= a.max_size
-            a.n_oversize_inserts = 0 # reset the counter since the size is ok
+    dominated = empty!(a.dominated_indices)
+    frontix = 0
+    hat = 0
+    for i in eachindex(a.frontier)
+        comp, index_match = hat_compare(fitness(a.frontier[i]), cand_fitness, a.fit_scheme)
+        if comp < 0
+            if length(a.frontier) <= a.max_size
+                a.n_oversize_inserts = 0 # reset the counter since the size is ok
+            end
+            return a
+        elseif index_match
+            if frontix == 0
+                frontix = i
+                hat = -comp
+            end
+        elseif comp > 0
+            push!(dominated, i)
         end
-        return a
     end
-    # find the Pareto front element with exactly the same indexed fitness as the candidate
-    frontix = findfirst(frontel -> fitness(frontel).index == cand_fitness.index, a.frontier)
-    if frontix !== nothing # found front element, no eps-progress
+    if frontix != 0 # found front element, no eps-progress
         frontel = a.frontier[frontix]
-        front_fitness = fitness(frontel)
-        hat, index_match = hat_compare(cand_fitness, front_fitness, a.fit_scheme)
-        @assert index_match # should have the same indexed fitness since that's how it was found
         if hat < 0 # new fitness dominates (but not eps-dominates) the one in archive, replace the element
             a.frontier[frontix] = frontel =
                 EpsBoxFrontierIndividual(cand_fitness, copyto!(frontel.params, candidate), tag, num_fevals, a.n_restarts)
@@ -185,7 +194,7 @@ function add_candidate!(
     else # eps-progress: non-dominated solution that has some eps-indices different from all current ones
         a.last_progress = a.num_candidates
         hat = -1
-        filter!(frontel -> first(hat_compare(cand_fitness, fitness(frontel), a.fit_scheme)) != -1, a.frontier)
+        isempty(dominated) || deleteat!(a.frontier, dominated)
         frontel = EpsBoxFrontierIndividual(cand_fitness, copy(candidate), tag, num_fevals, a.n_restarts)
         push!(a.frontier, frontel)
         if length(a.frontier) > a.max_size

@@ -150,6 +150,24 @@ include("helper.jl")
         end
     end
 
+    @testset "ordered in-place compaction" begin
+        archive = EpsBoxArchive(scheme)
+        frontier = pareto_frontier(archive)
+        for (i, fit) in enumerate(((0.0, 4.0), (2.0, 2.0), (4.0, 0.0), (3.0, 1.0), (1.0, 3.0)))
+            BlackBoxOptim.add_candidate!(archive, fit, [Float64(i)], i)
+        end
+        BlackBoxOptim.add_candidate!(archive, (4.1, 0.1), [6.0], 6)
+        @test BlackBoxOptim.tag.(frontier) == [1, 2, 3, 4, 5]
+
+        BlackBoxOptim.add_candidate!(archive, (0.9, 0.9), [7.0], 7)
+        @test pareto_frontier(archive) === frontier
+        @test BlackBoxOptim.tag.(frontier) == [1, 3, 7]
+        @test best_candidate(archive) == [7.0]
+
+        BlackBoxOptim.add_candidate!(archive, (4.1, 0.8), [8.0], 8)
+        @test BlackBoxOptim.tag.(frontier) == [1, 3, 7]
+    end
+
     @testset "shaffer1() Pareto frontier" begin
         schaffer1(x) = (sum(abs2, x), sum(xx -> abs2(xx - 2.0), x))
         scheme = EpsBoxDominanceFitnessScheme{2}(0.1, is_minimizing = true)
