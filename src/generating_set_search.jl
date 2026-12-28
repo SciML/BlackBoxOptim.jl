@@ -104,6 +104,8 @@ has_converged(gss::GeneratingSetSearcher) = gss.step_size < gss.step_tol
 
 candidate(gss::GeneratingSetSearcher) = gss.x
 
+gss_trial(x, step_size, direction) = x .+ step_size .* direction
+
 function step!(gss::GeneratingSetSearcher)
     if has_converged(gss)
         # Restart from a random point
@@ -124,22 +126,21 @@ function step!(gss::GeneratingSetSearcher)
 
     # Check all directions to find a better point; default is that no one is found.
     found_better = false
-    candidate = zeros(gss.n, 1)
 
     # Loop over directions until we find an improvement (or there are no more directions to check).
     for direction in order
-        candidate = gss.x + gss.step_size .* directions[:, direction]
+        candidate = gss_trial(gss.x, gss.step_size, view(directions, :, direction))
         apply!(gss.embed, candidate, gss.x)
 
         if is_better(candidate, gss.xfitness, gss.evaluator)
+            gss.x = candidate
+            gss.xfitness = last_fitness(gss.evaluator)
             found_better = true
             break
         end
     end
 
     if found_better
-        gss.x = candidate
-        gss.xfitness = last_fitness(gss.evaluator)
         gss.step_size *= gss.step_size_gamma
     else
         gss.step_size *= gss.step_size_phi

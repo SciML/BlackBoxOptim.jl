@@ -20,6 +20,11 @@ end
     JET.@test_opt target_modules = (BlackBoxOptim,) BlackBoxOptim.tell!(snes, ranked)
 end
 
+@testset "GSS trial inference" begin
+    direction = view(reshape([1.0, 0.0], 2, 1), :, 1)
+    JET.@test_opt target_modules = (BlackBoxOptim,) BlackBoxOptim.gss_trial(zeros(2), 0.5, direction)
+end
+
 run_qa(
     BlackBoxOptim;
     ei_kwargs = (;
