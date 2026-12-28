@@ -1,4 +1,23 @@
 include("helper.jl")
+using Random
+
+struct GeneratedColumns
+    n::Int
+end
+
+Base.size(directions::GeneratedColumns, dim::Int) = (directions.n, 2 * directions.n)[dim]
+
+function Base.getindex(directions::GeneratedColumns, ::Colon, j::Int)
+    column = zeros(directions.n)
+    column[mod1(j, directions.n)] = j <= directions.n ? 1.0 : -1.0
+    return column
+end
+
+struct Compass <: BlackBoxOptim.DirectionGenerator
+    n::Int
+end
+
+BlackBoxOptim.directions_for_k(generator::Compass, k) = GeneratedColumns(generator.n)
 
 @testset "Generating set search" begin
 
@@ -11,15 +30,56 @@ include("helper.jl")
 end
 
 @testset "Generating set search trials" begin
-    function searcher(objective, directions)
+    function searcher(objective, directions; dims = 2)
         problem = FunctionBasedProblem(
-            objective, "Test GSS", MinimizingFitnessScheme, RectSearchSpace(2, (-5.0, 5.0))
+            objective, "Test GSS", MinimizingFitnessScheme, RectSearchSpace(dims, (-5.0, 5.0))
         )
         return bbsetup(
             problem; Method = :generating_set_search,
             DirectionGenerator = BlackBoxOptim.ConstantDirectionGen(directions),
             RandomDirectionOrder = false,
         ).optimizer
+    end
+
+    @testset "Index-only direction columns" begin
+        quadratic(x) = sum(abs2, x)
+        for generator in (Compass(2), BlackBoxOptim.compass_search_directions(2))
+            Random.seed!(123)
+            result = bboptimize(
+                quadratic; Method = :generating_set_search, NumDimensions = 2,
+                SearchRange = (-5.0, 5.0), DirectionGenerator = generator,
+                MaxSteps = 1000, TraceMode = :silent,
+            )
+            @test best_fitness(result) < 1.0e-12
+        end
+    end
+
+    @testset "Singleton direction dimensions" begin
+        calls = Ref(0)
+        objective(x) = (calls[] += 1; 0.0)
+        directions = ones(1, 1)
+
+        opt = searcher(objective, directions)
+        @test calls[] == 1
+        @test_throws DimensionMismatch BlackBoxOptim.step!(opt)
+        @test calls[] == 1
+
+        opt = searcher(objective, directions; dims = 1)
+        @test calls[] == 2
+        BlackBoxOptim.step!(opt)
+        @test calls[] == 3
+    end
+
+    @testset "Dense trial allocations" begin
+        n = 64
+        directions = BlackBoxOptim.compass_search_directions(n).directions
+        opt = searcher(x -> 0.0, directions; dims = n)
+        BlackBoxOptim.step!(opt)
+        evals = BlackBoxOptim.num_evals(opt.evaluator)
+        allocated = @allocated BlackBoxOptim.step!(opt)
+
+        @test BlackBoxOptim.num_evals(opt.evaluator) == evals + size(directions, 2)
+        @test allocated < 3 * sizeof(directions) ÷ 2
     end
 
     @testset "Objective can retain trial vectors" begin

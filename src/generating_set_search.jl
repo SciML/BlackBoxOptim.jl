@@ -104,7 +104,13 @@ has_converged(gss::GeneratingSetSearcher) = gss.step_size < gss.step_tol
 
 candidate(gss::GeneratingSetSearcher) = gss.x
 
-gss_trial(x, step_size, direction) = x .+ step_size .* direction
+gss_direction(directions::StridedMatrix, j) = view(directions, :, j)
+gss_direction(directions, j) = directions[:, j]
+
+function gss_trial(x, step_size, direction)
+    axes(x) == axes(direction) || throw(DimensionMismatch("direction axes $(axes(direction)) do not match incumbent axes $(axes(x))"))
+    return x .+ step_size .* direction
+end
 
 function step!(gss::GeneratingSetSearcher)
     if has_converged(gss)
@@ -129,7 +135,7 @@ function step!(gss::GeneratingSetSearcher)
 
     # Loop over directions until we find an improvement (or there are no more directions to check).
     for direction in order
-        candidate = gss_trial(gss.x, gss.step_size, view(directions, :, direction))
+        candidate = gss_trial(gss.x, gss.step_size, gss_direction(directions, direction))
         apply!(gss.embed, candidate, gss.x)
 
         if is_better(candidate, gss.xfitness, gss.evaluator)
