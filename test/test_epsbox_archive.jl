@@ -33,6 +33,13 @@ include("helper.jl")
     end
 
     @testset "Constructing a small archive and adding to it" begin
+        # Serialization reads archive fields by position.
+        @test fieldnames(EpsBoxArchive) == (
+            :fit_scheme, :start_time, :num_candidates, :best_front_elem,
+            :last_progress, :last_restart, :n_restarts, :n_oversize_inserts,
+            :max_size, :frontier,
+        )
+
         a = EpsBoxArchive(scheme, max_size = 100)
 
         @test capacity(a) == 100
