@@ -20,6 +20,13 @@ end
     JET.@test_opt target_modules = (BlackBoxOptim,) BlackBoxOptim.add_candidate!(archive, fitness, [0.0])
 end
 
+@testset "sNES update inference" begin
+    space = RectSearchSpace(2, (-10.0, 10.0))
+    snes = SeparableNESOpt{Float64}(RandomBound(space))
+    ranked = BlackBoxOptim.ask(snes)
+    JET.@test_opt target_modules = (BlackBoxOptim,) BlackBoxOptim.tell!(snes, ranked)
+end
+
 run_qa(
     BlackBoxOptim;
     ei_kwargs = (;
