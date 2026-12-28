@@ -17,6 +17,9 @@ mutable struct SeparableNESOpt{F, E <: EmbeddingOperator} <: NaturalEvolutionStr
     candidates::Vector{Candidate{F}} # the last sampled values, now being evaluated
     sortedUtilities::Vector{Float64} # the fitness shaping utility vector
     tmp_Utilities::Vector{Float64}   # the fitness shaping utility vector sorted by current population fitness
+    sigma_samples::Matrix{Float64}
+    gradient_mu::Vector{Float64}
+    gradient_sigma::Vector{Float64}
 
     function SeparableNESOpt{F}(
             embed::E;
@@ -48,7 +51,8 @@ mutable struct SeparableNESOpt{F, E <: EmbeddingOperator} <: NaturalEvolutionStr
             [Candidate{F}(fill!(Individual(undef, d), NaN), i) for i in 1:lambda],
             # Most modern NES papers use log rather than linear fitness shaping.
             fitness_shaping_utilities_log(lambda),
-            Vector{Float64}(undef, lambda)
+            Vector{Float64}(undef, lambda),
+            Matrix{eltype(ini_x)}(undef, d, lambda), similar(ini_x), similar(ini_x)
         )
     end
 end
@@ -107,20 +111,22 @@ end
 function tell!(snes::SeparableNESOpt{F}, rankedCandidates::AbstractVector{<:Candidate{F}}) where {F}
     u = assign_weights!(snes.tmp_Utilities, rankedCandidates, snes.sortedUtilities)
 
-    # Calc gradient
-    gradient_mu = snes.last_s * u
-    gradient_sigma = (abs2.(snes.last_s) .- 1) * u
+    gradient_mu = mul!(snes.gradient_mu, snes.last_s, u)
+    snes.sigma_samples .= abs2.(snes.last_s) .- one(eltype(snes.last_s))
+    gradient_sigma = mul!(snes.gradient_sigma, snes.sigma_samples, u)
 
     # Update the mean and sigma vectors based on the gradient
-    old_mu = copy(snes.mu)
-    snes.mu += snes.mu_learnrate * (snes.sigma .* gradient_mu)
-    @inbounds for i in eachindex(snes.sigma)
+    old_mu = snes.mu
+    new_mu = similar(old_mu)
+    @inbounds for i in eachindex(old_mu, snes.sigma, gradient_mu, gradient_sigma)
+        new_mu[i] = old_mu[i] + snes.mu_learnrate * (snes.sigma[i] * gradient_mu[i])
         snes.sigma[i] = clamp(
             snes.sigma[i] * exp(0.5 * snes.sigma_learnrate * gradient_sigma[i]),
             0.0, snes.max_sigma
         )
     end
-    apply!(snes.embed, snes.mu, old_mu)
+    snes.mu = new_mu
+    apply!(snes.embed, new_mu, snes.embed isa RandomBound ? old_mu : copy(old_mu))
 
     # There is no notion of how many was better in NES so return 0
     return 0
