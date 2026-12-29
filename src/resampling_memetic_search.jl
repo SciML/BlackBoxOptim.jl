@@ -19,14 +19,14 @@ and its close sibling "Resampling Inheritance Search" (RIS) is described in:
     F. Caraffini, F. Neri, B. N. Passow and G. Iacca, "Re-sampled Inheritance
     Search: High Performance Despite the Simplicity", 2013.
 """
-mutable struct ResamplingMemeticSearcher{E <: Evaluator} <: SteppingOptimizer
+mutable struct ResamplingMemeticSearcher{E <: Evaluator, P, D} <: SteppingOptimizer
     name::String
     params::Parameters
     evaluator::E
     resampling_func::Function
 
-    precisions      # Cache the starting precision values so we need not calc them for each step
-    diameters       # Cache the dimdelta()...
+    precisions::P   # Cache the starting precision values so we need not calc them for each step
+    diameters::D    # Cache the dimdelta()...
 
     elite           # Current elite (best) candidate
     elite_fitness   # Fitness of current elite
@@ -39,9 +39,10 @@ mutable struct ResamplingMemeticSearcher{E <: Evaluator} <: SteppingOptimizer
         params = chain(RSDefaultParameters, parameters)
         elite = rand_individual(search_space(evaluator))
         diams = dimdelta(search_space(evaluator))
-        return new{E}(
+        precisions = params[:PrecisionRatio] * diams
+        return new{E, typeof(precisions), typeof(diams)}(
             name, params, evaluator, resampling_function,
-            params[:PrecisionRatio] * diams, diams,
+            precisions, diams,
             elite, fitness(elite, evaluator)
         )
     end

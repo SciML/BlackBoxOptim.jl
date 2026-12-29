@@ -57,6 +57,7 @@ function core_body()
 
     @safetestset "Generating set search" include("test_generating_set_search.jl")
     @safetestset "Direct search with probabilistic descent" include("test_direct_search_with_probabilistic_descent.jl")
+    @safetestset "Resampling memetic search" include("test_resampling_memetic_search.jl")
     return nothing
 end
 
