@@ -13,6 +13,13 @@ using HTTP, JSON, Sockets
     end
 end
 
+@testset "Epsilon-box archive insertion inference" begin
+    scheme = EpsBoxDominanceFitnessScheme{2}(0.1)
+    archive = EpsBoxArchive(scheme)
+    fitness = convert(IndexedTupleFitness, (1.0, 2.0), scheme)
+    JET.@test_opt target_modules = (BlackBoxOptim,) BlackBoxOptim.add_candidate!(archive, fitness, [0.0])
+end
+
 @testset "sNES update inference" begin
     space = RectSearchSpace(2, (-10.0, 10.0))
     snes = SeparableNESOpt{Float64}(RandomBound(space))

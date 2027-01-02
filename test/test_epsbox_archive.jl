@@ -33,6 +33,13 @@ include("helper.jl")
     end
 
     @testset "Constructing a small archive and adding to it" begin
+        # Serialization reads archive fields by position.
+        @test fieldnames(EpsBoxArchive) == (
+            :fit_scheme, :start_time, :num_candidates, :best_front_elem,
+            :last_progress, :last_restart, :n_restarts, :n_oversize_inserts,
+            :max_size, :frontier,
+        )
+
         a = EpsBoxArchive(scheme, max_size = 100)
 
         @test capacity(a) == 100
@@ -148,6 +155,24 @@ include("helper.jl")
             @test best_candidate(a) == [0.0, 2.0] # same fitness, so no change
             @test length(a) == 3
         end
+    end
+
+    @testset "ordered in-place compaction" begin
+        archive = EpsBoxArchive(scheme)
+        frontier = pareto_frontier(archive)
+        for (i, fit) in enumerate(((0.0, 4.0), (2.0, 2.0), (4.0, 0.0), (3.0, 1.0), (1.0, 3.0)))
+            BlackBoxOptim.add_candidate!(archive, fit, [Float64(i)], i)
+        end
+        BlackBoxOptim.add_candidate!(archive, (4.1, 0.1), [6.0], 6)
+        @test BlackBoxOptim.tag.(frontier) == [1, 2, 3, 4, 5]
+
+        BlackBoxOptim.add_candidate!(archive, (0.9, 0.9), [7.0], 7)
+        @test pareto_frontier(archive) === frontier
+        @test BlackBoxOptim.tag.(frontier) == [1, 3, 7]
+        @test best_candidate(archive) == [7.0]
+
+        BlackBoxOptim.add_candidate!(archive, (4.1, 0.8), [8.0], 8)
+        @test BlackBoxOptim.tag.(frontier) == [1, 3, 7]
     end
 
     @testset "shaffer1() Pareto frontier" begin
